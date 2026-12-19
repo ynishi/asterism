@@ -31,7 +31,7 @@
 //! the suite is racing its own fixture: whichever of the release and
 //! the hash reaches the member first decides the answer, and when the
 //! hash wins there is nothing unstampable left to find.
-//! `JobWorker::None` opens the queue without a `Monitor`, so those jobs
+//! `JobWorker::None` opens the queue without a worker, so those jobs
 //! sit where they were pushed. It was a failure of exactly this that
 //! cost CI run 34672262204 its first attempt.
 //!

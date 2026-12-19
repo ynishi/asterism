@@ -88,7 +88,7 @@ edition       = "2024"
 # --- Tauri v2 (asterism-ui) ---
 # `tauri-plugin-sql` is intentionally not used: SQLite access is unified
 # under `rusqlite-isle`, and the plugin's `libsqlite3-sys` version does
-# not coexist with `rusqlite 0.37` under a single `links = "sqlite3"`.
+# not coexist with `rusqlite 0.43` under a single `links = "sqlite3"`.
 tauri = "2"
 
 # The OS credential store, and the only home a device token has (#204).
@@ -289,12 +289,13 @@ rmcp = { version = "3", features = [
 
 # --- asterism-infra: SQLite access ---
 # `rusqlite-isle` publishes separate release lines per `libsqlite3-sys`
-# cluster (0.2 = 0.28 / 0.3 = 0.30 / 0.4 = 0.35 — see the crate's
-# CHANGELOG). Asterism coexists with `apalis-sql` (sqlx 0.8 =
-# libsqlite3-sys 0.30), so we pin the 0.3 line to keep a single copy of
-# `sqlite3` linked (verified by `cargo tree`).
-rusqlite-isle = { version = "0.3", features = ["tokio", "pool"] }
-rusqlite      = { version = "0.32", features = ["bundled", "uuid"] }
+# cluster (see the crate's CHANGELOG). `libsqlite3-sys` declares
+# `links = "sqlite3"`, so one graph holds one major of it: the
+# `rusqlite`, `rusqlite-isle` and `sqlx` lines here move together, and
+# all three resolve to 0.40, which bundles SQLite 3.54 (verified by
+# `cargo tree -i libsqlite3-sys`).
+rusqlite-isle = { version = "0.7", features = ["tokio", "pool"] }
+rusqlite      = { version = "0.43", features = ["bundled", "uuid"] }
 
 # The ZIP a character card can arrive in (`.charx`): the importer reads
 # `card.json` and lists the entries, the job side reads one entry back
@@ -444,8 +445,18 @@ c2pa = { version = "0.90", default-features = false, features = [
 x509-parser = "0.18"
 
 # --- asterism-infra: job engine ---
-apalis     = { version = "0.7", features = ["limit"] }
-apalis-sql = { version = "0.7", features = ["sqlite", "tokio-comp"] }
+apalis        = { version = "1.4", default-features = false, features = ["limit"] }
+# The backend traits `jobs::JobPoll` implements; `apalis` re-exports only
+# part of them.
+apalis-core   = { version = "1.4", default-features = false }
+apalis-sqlite = "1.2"
+tower-layer   = "0.3"
+# The queries this workspace runs against apalis' `Jobs` table. The same
+# line `apalis-sqlite` depends on, which is also the one whose
+# `libsqlite3-sys` the `rusqlite` pin above has to match.
+sqlx          = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio"] }
+# Task ids. `apalis-sqlite` refuses to read a row whose id is not a ULID.
+ulid          = "3"
 
 # --- asterism-infra: session snapshot (rkyv zero-copy over mmap) ---
 # The datastore is effectively immutable: writes happen per rebuild,

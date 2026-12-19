@@ -580,15 +580,22 @@ and this project adheres to
 ### Fixed
 
 - **A SQLite file whose `-wal` was written for another page size is refused.**
-  The bundled SQLite can return uninitialized memory as row data for such a pair
-  (RUSTSEC-2026-0459, CVE-2026-119375). The page sizes the two headers state are
-  now compared before the database is opened, in the two places that open one
-  somebody else wrote. An import ends with both sizes in the message, where it
-  would have stored that memory. Reading the original text back from a `.db`
-  answers as for any file it cannot read, so the stored cover is shown. SQLite
-  never writes such a pair itself, so a database another program is using is
-  read as before. The fix in SQLite is 3.54.0, which the dependencies here do
-  not allow yet.
+  SQLite before 3.54.0 can return uninitialized memory as row data for such a
+  pair (RUSTSEC-2026-0459, CVE-2026-119375). The page sizes the two headers
+  state are now compared before the database is opened, in the two places that
+  open one somebody else wrote. An import ends with both sizes in the message,
+  where it would have stored that memory. Reading the original text back from a
+  `.db` answers as for any file it cannot read, so the stored cover is shown.
+  SQLite never writes such a pair itself, so a database another program is using
+  is read as before. The bundled SQLite is now 3.54.1, which has the fix as
+  well.
+
+- **A job that panics no longer runs again at every start.** Its row is settled
+  as `Killed`, and the jobs running beside it carry on. A job whose process was
+  killed while it ran goes back to the queue about a minute after the next
+  start, and a job that finished while the database was locked is recorded once
+  the lock is gone, where it used to stay `Running` until a restart ran it
+  again.
 
 - **The file exporter, disclosure stamps, file:// sends and team blobs work on
   Windows** (#309). Four things assumed unix. The file exporter took "absolute"

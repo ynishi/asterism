@@ -140,11 +140,11 @@ Every crate has `publish = false`; nothing is distributed via crates.io.
 - **Domain** (`asterism-core`) — separate `Persona` and `Asset` aggregates,
   open-slug `Modality`, an explicit `Visibility` model, and a
   `ConstellationEdge` planner (`plan_edges`, pure). Design lives in the rustdoc.
-- **SQLite** (`asterism-infra`) — `rusqlite-isle` (0.3 line, matching the
-  `libsqlite3-sys 0.30` cluster used by `apalis-sql`), append-only migrations
+- **SQLite** (`asterism-infra`) — `rusqlite-isle` (0.7 line, matching the
+  `libsqlite3-sys 0.40` cluster used by `apalis-sqlite`), append-only migrations
   gated by `PRAGMA user_version`, `STRICT` tables, UUID primary keys stored as
   BLOBs, timestamps as unix epoch milliseconds.
-- **Job pipeline** (apalis + `apalis-sql`) — asset ingest fans out to
+- **Job pipeline** (apalis + `apalis-sqlite`) — asset ingest fans out to
   `cover_gen` (modality-specific heuristic), `auto_tag` (keywords → channel
   tags), and finally `edge_rebuild` (windowed incremental) once the keywords are
   committed.

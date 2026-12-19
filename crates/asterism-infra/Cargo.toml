@@ -45,15 +45,20 @@ rayon        = { workspace = true }
 kamadak-exif = { workspace = true }
 color-thief  = { workspace = true }
 
-# Job engine: apalis + the apalis-sql SQLite backend (sqlx 0.8 =
-# libsqlite3-sys 0.30, aligned with the `rusqlite-isle` 0.3 line — see
-# the workspace `Cargo.toml` for the rationale).
-apalis     = { workspace = true }
-apalis-sql = { workspace = true }
-# The `Stream` trait and its combinators, for the backend wrapper that
-# reopens the worker's poll stream when apalis-sql ends it
-# (`jobs::RestartingPoll`). Already built here: apalis depends on it.
-futures    = "0.3"
+# Job engine: the apalis worker over `apalis-sqlite`'s schema and
+# queries (sqlx 0.9 = libsqlite3-sys 0.40, aligned with the `rusqlite`
+# and `rusqlite-isle` lines — see the workspace `Cargo.toml` for the
+# rationale).
+apalis        = { workspace = true }
+apalis-core   = { workspace = true }
+apalis-sqlite = { workspace = true }
+tower-layer   = { workspace = true }
+sqlx          = { workspace = true }
+ulid          = { workspace = true }
+# The claim stream behind the worker's backend and `catch_unwind` around
+# a run (`jobs::JobPoll`, `jobs::run_job`). Already built here: apalis
+# depends on it.
+futures       = "0.3"
 
 # SQLite access: `rusqlite-isle` provides a thread-isolated actor with
 # cancellation and an optional reader pool. `rusqlite` is depended on

@@ -16,7 +16,7 @@
 //!   filesystem and are served through Tauri's asset protocol, while
 //!   thumbnails will be cached as SQLite BLOBs. `walkdir`, `notify`,
 //!   `image`, `rayon`, and `kamadak-exif` are wired for future use.
-//! - **Job engine** — apalis + apalis-sql (SQLite backend) coexists with
+//! - **Job engine** — apalis over `apalis-sqlite` coexists with
 //!   `rusqlite-isle` on the same SQLite file. The engine owns the job
 //!   lifecycle; adapters here expose it to the domain through the
 //!   `JobQueue` port.
@@ -33,7 +33,8 @@
 //!   never traits.
 //! - **`libsqlite3-sys` cluster alignment.** `rusqlite-isle` publishes
 //!   separate release lines per `libsqlite3-sys` cluster; we pin to the
-//!   line that lines up with `apalis-sql` (see the workspace `Cargo.toml`).
+//!   line that lines up with `apalis-sqlite` (see the workspace
+//!   `Cargo.toml`).
 
 #![warn(missing_docs)]
 

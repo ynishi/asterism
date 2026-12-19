@@ -335,7 +335,7 @@ fn run_query(
             return;
         }
     };
-    let names: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+    let names: Vec<String> = stmt.column_names().map(String::from).collect();
     let id_idx = match column_index(&names, &columns.id) {
         Some(i) => i,
         None => {

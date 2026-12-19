@@ -3333,8 +3333,8 @@ pub trait AssetIndexer: Send + Sync {
     async fn flush(&self) -> Result<(), DomainError>;
 }
 
-/// Port for enqueueing background jobs. The adapter wraps `apalis`
-/// `SqliteStorage`.
+/// Port for enqueueing background jobs. The adapter writes to
+/// `apalis`' SQLite queue.
 ///
 /// Job lifecycle (pending / running / retry) is owned by apalis — the
 /// application layer only enqueues; execution, retry, and persistence
@@ -3374,9 +3374,10 @@ pub trait JobQueue: Send + Sync {
     /// queue, and blindly enqueueing a fresh `cursor: null` walk on
     /// every boot runs it in parallel with the resumed one — the same
     /// files read twice. Deliberately counts *queued* rows only, not
-    /// running ones: a running row orphaned by a crash is never fetched
-    /// again (no orphan-reenqueue is configured), and treating it as
-    /// "in flight" would suppress the backfill on every boot thereafter.
+    /// running ones: a running row may be one a crash orphaned, which
+    /// goes back to queued only once its worker has been unseen for a
+    /// minute, and treating it as "in flight" would suppress the
+    /// backfill on a quick restart.
     ///
     /// Default is `false` ("nothing queued") so in-memory test doubles
     /// — which do not persist a queue across anything — stay correct

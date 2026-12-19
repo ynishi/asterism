@@ -3,8 +3,8 @@
 //! Its caller in the product is `asterism-ui`; its other callers are
 //! the end-to-end tests, which want the same graph over a tempdir. Two
 //! things differ between them: the progress emitter (`TauriEmitter` in
-//! the UI, the stderr [`LogEmitter`] elsewhere) and whether a job-worker
-//! `Monitor` is spawned, which is [`JobWorker`]. Everything else lives
+//! the UI, the stderr [`LogEmitter`] elsewhere) and whether a job
+//! worker is spawned, which is [`JobWorker`]. Everything else lives
 //! here so the ~160 lines of DI wiring are written once.
 //!
 //! Callers wrap the returned [`CoreCtx`] into their own context struct
@@ -902,7 +902,7 @@ pub async fn init_core_with(
     // siblings: its post-reify provenance repair pass composes
     // `AssetService`, which cannot exist until the job queue does.
 
-    // Job engine. `Spawn` starts the worker `Monitor`; `None` only
+    // Job engine. `Spawn` starts the worker; `None` only
     // opens the queue, so an enqueue is recorded and nothing takes it
     // off — jobs stay Pending, which is what a caller that asked for no
     // worker is asking for. Either way the queue is the same apalis
@@ -943,7 +943,7 @@ pub async fn init_core_with(
             // the app — so it is logged instead of swallowed.
             //
             // Resolved once, at startup: apalis fixes the worker count
-            // when the `Monitor` is built, so a later change takes
+            // when the worker is built, so a later change takes
             // effect on the next launch. A stored value that turns out
             // to be unusable is recoverable from the settings screen
             // (Reset clears the row and hands the key back to the env

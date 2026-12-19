@@ -8,8 +8,8 @@
 //!
 //! `DispatchRun` drives one dispatch through `dispatch → poll →
 //! harvest → reify`. Re-enqueue between polls is done by pushing a new
-//! `DispatchRun` job with the same payload (apalis 0.7 does not
-//! expose a native delayed-retry hook) — combined with the
+//! `DispatchRun` job with the same payload (the queue's
+//! adapter has no delayed retry) — combined with the
 //! terminal-state guard on the domain side, the loop is safe against
 //! duplicated worker picks.
 

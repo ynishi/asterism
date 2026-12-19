@@ -37,7 +37,7 @@ Counted by entry rather than by package: a package whose licence expression
 names two licences is listed under each of them, so these add up to more than
 the number of packages.
 
-- 697 entries under MIT License
+- 694 entries under MIT License
 - 25 entries under Apache License 2.0
 - 23 entries under Unicode License v3
 - 20 entries under ISC License
@@ -45,8 +45,8 @@ the number of packages.
 - 9 entries under BSD 2-Clause "Simplified" License
 - 6 entries under Mozilla Public License 2.0
 - 3 entries under zlib License
-- 2 entries under Community Data License Agreement Permissive 2.0
 - 1 entry under Creative Commons Zero v1.0 Universal
+- 1 entry under Community Data License Agreement Permissive 2.0
 
 ## Apache License 2.0
 
@@ -3049,7 +3049,6 @@ For these and/or other purposes and motivations, and without any expectation of 
 
 Used by:
 
-- [webpki-roots 0.26.11](https://github.com/rustls/webpki-roots)
 - [webpki-roots 1.0.8](https://github.com/rustls/webpki-roots)
 
 ```
@@ -4031,7 +4030,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 Used by:
 
 - [atomic-waker 1.1.2](https://github.com/smol-rs/atomic-waker)
-- [futures-lite 2.6.1](https://github.com/smol-rs/futures-lite)
 
 ```
 ===============================================================================
@@ -4055,6 +4053,46 @@ limitations under the License.
 
 Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
+- [sqlx-core 0.9.1](https://github.com/launchbadge/sqlx)
+- [sqlx-macros-core 0.9.1](https://github.com/launchbadge/sqlx)
+- [sqlx-macros 0.9.1](https://github.com/launchbadge/sqlx)
+- [sqlx-sqlite 0.9.1](https://github.com/launchbadge/sqlx)
+- [sqlx 0.9.1](https://github.com/launchbadge/sqlx)
+
+```
+Copyright (C) SQLx Contributors
+Portions of this work Copyright (C) LaunchBadge, LLC
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4581,7 +4619,7 @@ Used by:
 - [bitflags 1.3.2](https://github.com/bitflags/bitflags)
 - [bitflags 2.13.1](https://github.com/bitflags/bitflags)
 - [glob 0.3.3](https://github.com/rust-lang/glob)
-- [log 0.4.34](https://github.com/rust-lang/log)
+- [log 0.4.35](https://github.com/rust-lang/log)
 - [num-bigint-dig 0.8.6](https://github.com/dignifiedquire/num-bigint)
 - [num-bigint 0.4.8](https://github.com/rust-num/num-bigint)
 - [num-bigint 0.5.1](https://github.com/rust-num/num-bigint)
@@ -4628,7 +4666,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [uuid 1.24.0](https://github.com/uuid-rs/uuid)
+- [uuid 1.29.3](https://github.com/uuid-rs/uuid)
 
 ```
 Copyright (c) 2014 The Rust Project Developers
@@ -4701,6 +4739,36 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
+- [libsqlite3-sys 0.40.0](https://github.com/rusqlite/rusqlite)
+- [rusqlite 0.43.0](https://github.com/rusqlite/rusqlite)
+
+```
+Copyright (c) 2014 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
 - [bitvec-nom2 0.2.1](https://github.com/rust-bakery/nom-bitvec)
 - [nom 7.1.3](https://github.com/Geal/nom)
 - [nom 8.0.0](https://github.com/rust-bakery/nom)
@@ -4726,36 +4794,6 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
 LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-```
-
-## MIT License
-
-Used by:
-
-- [libsqlite3-sys 0.30.1](https://github.com/rusqlite/rusqlite)
-- [rusqlite 0.32.1](https://github.com/rusqlite/rusqlite)
-
-```
-Copyright (c) 2014-2021 The rusqlite developers
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
 
 ```
 
@@ -5300,15 +5338,15 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- [futures-channel 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-core 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-executor 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-io 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-macro 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-sink 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-task 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures-util 0.3.32](https://github.com/rust-lang/futures-rs)
-- [futures 0.3.32](https://github.com/rust-lang/futures-rs)
+- [futures-channel 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-core 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-executor 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-io 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-macro 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-sink 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-task 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures-util 0.3.34](https://github.com/rust-lang/futures-rs)
+- [futures 0.3.34](https://github.com/rust-lang/futures-rs)
 
 ```
 Copyright (c) 2016 Alex Crichton
@@ -5349,6 +5387,7 @@ Used by:
 - [hashbrown 0.13.2](https://github.com/rust-lang/hashbrown)
 - [hashbrown 0.14.5](https://github.com/rust-lang/hashbrown)
 - [hashbrown 0.15.5](https://github.com/rust-lang/hashbrown)
+- [hashbrown 0.16.1](https://github.com/rust-lang/hashbrown)
 - [hashbrown 0.17.1](https://github.com/rust-lang/hashbrown)
 
 ```
@@ -7564,7 +7603,6 @@ Used by:
 
 - [tracing-attributes 0.1.31](https://github.com/tokio-rs/tracing)
 - [tracing-core 0.1.36](https://github.com/tokio-rs/tracing)
-- [tracing-futures 0.2.5](https://github.com/tokio-rs/tracing)
 - [tracing-log 0.2.0](https://github.com/tokio-rs/tracing)
 - [tracing-subscriber 0.3.23](https://github.com/tokio-rs/tracing)
 - [tracing 0.1.44](https://github.com/tokio-rs/tracing)
@@ -7966,45 +8004,6 @@ Used by:
 
 ```
 Copyright (c) 2020 Ashish Myles and contributors
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-```
-
-## MIT License
-
-Used by:
-
-- [sqlx-core 0.8.6](https://github.com/launchbadge/sqlx)
-- [sqlx-macros-core 0.8.6](https://github.com/launchbadge/sqlx)
-- [sqlx-macros 0.8.6](https://github.com/launchbadge/sqlx)
-- [sqlx-sqlite 0.8.6](https://github.com/launchbadge/sqlx)
-- [sqlx 0.8.6](https://github.com/launchbadge/sqlx)
-
-```
-Copyright (c) 2020 LaunchBadge, LLC
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -10002,7 +10001,7 @@ SOFTWARE.
 
 Used by:
 
-- [ulid 1.2.1](https://github.com/dylanhart/ulid-rs)
+- [ulid 3.0.0](https://github.com/dylanhart/ulid-rs)
 
 ```
 MIT License
@@ -11669,37 +11668,6 @@ SOFTWARE.
 
 Used by:
 
-- [apalis 0.7.4](https://github.com/geofmureithi/apalis)
-
-```
-MIT License
-
-Copyright (c) 2023 Geoffrey Mureithi
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-```
-
-## MIT License
-
-Used by:
-
 - [dom_query 0.27.0](https://github.com/niklak/dom_query)
 
 ```
@@ -11830,7 +11798,38 @@ SOFTWARE.
 
 Used by:
 
-- [rusqlite-isle 0.3.0](https://github.com/ynishi/rusqlite-isle)
+- [apalis-sqlite 1.2.0](https://github.com/apalis-dev/apalis-sqlite)
+
+```
+MIT License
+
+Copyright (c) 2025 apalis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+```
+
+## MIT License
+
+Used by:
+
+- [rusqlite-isle 0.7.0](https://github.com/ynishi/rusqlite-isle)
 
 ```
 MIT License
@@ -11861,11 +11860,10 @@ SOFTWARE.
 
 Used by:
 
-- [apalis-core 0.7.4](https://github.com/geofmureithi/apalis)
-- [apalis-sql 0.7.4](https://github.com/geofmureithi/apalis)
+- [apalis-codec 1.4.0](https://github.com/apalis-dev/apalis)
+- [apalis-core 1.4.0](https://github.com/apalis-dev/apalis)
+- [apalis 1.4.0](https://github.com/apalis-dev/apalis)
 - [asn1-rs-impl 0.2.0](https://github.com/rusticata/asn1-rs.git)
-- [async-stream-impl 0.3.6](https://github.com/tokio-rs/async-stream)
-- [async-stream 0.3.6](https://github.com/tokio-rs/async-stream)
 - [block2 0.6.2](https://github.com/madsmtm/objc2)
 - [brotli-decompressor 4.0.3](https://github.com/dropbox/rust-brotli-decompressor)
 - [brotli-decompressor 5.0.3](https://github.com/dropbox/rust-brotli-decompressor)
@@ -12363,7 +12361,7 @@ THE SOFTWARE.
 
 Used by:
 
-- [flume 0.11.1](https://github.com/zesterer/flume)
+- [flume 0.12.0](https://github.com/zesterer/flume)
 - [rkyv_derive 0.7.46](https://github.com/rkyv/rkyv)
 - [rkyv_derive 0.8.17](https://github.com/rkyv/rkyv)
 - [rsa 0.10.0-rc.18](https://github.com/RustCrypto/RSA)
@@ -12418,7 +12416,6 @@ Used by:
 - [erased-serde 0.4.10](https://github.com/dtolnay/erased-serde)
 - [event-listener 5.4.1](https://github.com/smol-rs/event-listener)
 - [fastrand 2.4.1](https://github.com/smol-rs/fastrand)
-- [futures-lite 2.6.1](https://github.com/smol-rs/futures-lite)
 - [group 0.13.0](https://github.com/zkcrypto/group)
 - [group 0.14.0](https://github.com/zkcrypto/group)
 - [indoc 2.0.7](https://github.com/dtolnay/indoc)
@@ -12458,9 +12455,9 @@ Used by:
 - [syn 2.0.119](https://github.com/dtolnay/syn)
 - [syn 3.0.4](https://github.com/dtolnay/syn)
 - [thiserror-impl 1.0.69](https://github.com/dtolnay/thiserror)
-- [thiserror-impl 2.0.20](https://github.com/dtolnay/thiserror)
+- [thiserror-impl 2.0.21](https://github.com/dtolnay/thiserror)
 - [thiserror 1.0.69](https://github.com/dtolnay/thiserror)
-- [thiserror 2.0.20](https://github.com/dtolnay/thiserror)
+- [thiserror 2.0.21](https://github.com/dtolnay/thiserror)
 - [typed-path 0.12.3](https://github.com/chipsenkbeil/typed-path)
 - [typeid 1.0.3](https://github.com/dtolnay/typeid)
 - [unicode-ident 1.0.24](https://github.com/dtolnay/unicode-ident)
@@ -13937,8 +13934,8 @@ THE SOFTWARE.
 
 Used by:
 
-- [hashlink 0.10.0](https://github.com/kyren/hashlink)
-- [hashlink 0.9.1](https://github.com/kyren/hashlink)
+- [hashlink 0.11.1](https://github.com/djc/hashlink)
+- [hashlink 0.12.3](https://github.com/djc/hashlink)
 
 ```
 This work is derived in part from the `linked-hash-map` crate, Copyright (c)
