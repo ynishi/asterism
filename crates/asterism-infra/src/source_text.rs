@@ -31,7 +31,9 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 
+use asterism_contract::sqlite_file::wal_page_size_mismatch;
 use asterism_core::domain::repository::{SourceTextReader, TextLocator};
 use asterism_core::domain::source_locator::SourceLocator;
 use asterism_core::error::DomainError;
@@ -192,8 +194,15 @@ fn shape_of(path: &str) -> ContainerShape {
 /// `SQLITE_OPEN_READ_ONLY` avoids collision with journal-mcp's
 /// writer (WAL mode); `busy_timeout` shields against snapshot
 /// contention on ~1 s scale.
+///
+/// A file whose `-wal` was written for another page size is not opened,
+/// and answers like any other that cannot be read: the linked SQLite
+/// could hand back uninitialized memory as a body.
 fn scan_persona_journal_db(path: &str, fragments: &[&str]) -> HashMap<String, String> {
     let mut found = HashMap::new();
+    if wal_page_size_mismatch(Path::new(path)).is_some() {
+        return found;
+    }
     let conn = match rusqlite::Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -468,6 +477,51 @@ mod tests {
         assert_eq!(out[0].as_deref(), Some("current body"));
         assert_eq!(out[1], None);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Both halves over one database: the entry is readable while the
+    /// `-wal` is the database's own, and is not once the `-wal` is
+    /// another file's, which is what stops the `None` from being "the
+    /// fixture was unreadable".
+    #[tokio::test]
+    async fn a_db_whose_wal_has_another_page_size_yields_no_text() {
+        fn journal(path: &Path, page_size: u32) -> rusqlite::Connection {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.execute_batch(&format!(
+                "PRAGMA page_size = {page_size};\
+                 PRAGMA journal_mode = WAL;\
+                 CREATE TABLE entries (id TEXT PRIMARY KEY, current_version INTEGER NOT NULL);\
+                 CREATE TABLE versions (\
+                     entry_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL\
+                 );\
+                 INSERT INTO entries VALUES ('e1', 1);\
+                 INSERT INTO versions VALUES ('e1', 1, 'the body');"
+            ))
+            .unwrap();
+            conn
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("_journal.db");
+        let other = dir.path().join("other.db");
+        let locator = [loc(format!("{}#e1", db.to_string_lossy()))];
+        let reader = FsSourceTextReader::new();
+
+        // Held open, so the row is still only in the `-wal`.
+        let writer = journal(&db, 4096);
+        assert!(dir.path().join("_journal.db-wal").exists());
+        let out = reader.read_batch(&locator).await.unwrap();
+        assert_eq!(out[0].as_deref(), Some("the body"));
+        drop(writer);
+
+        let writer = journal(&other, 8192);
+        std::fs::copy(
+            dir.path().join("other.db-wal"),
+            dir.path().join("_journal.db-wal"),
+        )
+        .unwrap();
+        drop(writer);
+        let out = reader.read_batch(&locator).await.unwrap();
+        assert_eq!(out[0], None);
     }
 
     #[tokio::test]
