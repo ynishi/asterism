@@ -22,13 +22,16 @@
 //! - **Leaf purity.** No other Asterism crate is imported here; domain
 //!   types (`Repository` traits, `DomainError`) live in `asterism-core`.
 //! - **A field's grammar travels with the field.** Mostly these are
-//!   plain serde structs, and [`digest`] is the one exception that
+//!   plain serde structs, and [`digest`] is an exception that
 //!   proves the rule: `AddAssetCommand::declared_content_hash` is a
 //!   field here, so the notation its value is written in
 //!   (`sha256:<hex>`, and the hasher that produces one) is here too.
 //!   What a digest *means* — duplicate axes, reserved markers, the
 //!   versioned container tags — is domain and stays in `asterism-core`,
 //!   which re-exports the notation rather than restating it.
+//! - **One rule two readers share.** [`sqlite_file`] says which SQLite
+//!   files must not be opened. It is here because the importer SDK and
+//!   `asterism-infra` both ask and have no other crate in common.
 //! - **Codegen scope.** `schema-bridge` handles primitives, `Vec`,
 //!   `Option`, structs, unit enums, newtypes, tuples, and `serde`
 //!   `rename_all`. Tagged unions, generics, and `Result` fall outside its
@@ -53,4 +56,5 @@ pub mod query;
 pub mod query_group;
 pub mod sidecar;
 pub mod sort;
+pub mod sqlite_file;
 pub mod teams;

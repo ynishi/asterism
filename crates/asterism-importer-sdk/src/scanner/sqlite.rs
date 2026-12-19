@@ -28,6 +28,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
+use asterism_contract::sqlite_file::wal_page_size_mismatch;
 use chrono::{DateTime, Utc};
 use futures::stream::StreamExt;
 use rusqlite::{Connection, OpenFlags, types::Value};
@@ -255,6 +256,17 @@ fn run_query(
     resume: Resume<'_>,
     tx: &mpsc::Sender<Result<ScanEvent, SourceError>>,
 ) {
+    // Before SQLite sees the file: what this refuses is a pair the
+    // linked SQLite reads wrongly, so it cannot be left to a later
+    // error.
+    if let Some((db, wal)) = wal_page_size_mismatch(db_path) {
+        let _ = tx.blocking_send(Err(SourceError::Source(format!(
+            "refusing {}: its pages are {db} bytes and its -wal file's are {wal}, so the \
+             -wal was not written for this database",
+            db_path.display()
+        ))));
+        return;
+    }
     let conn = match Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
         Ok(c) => c,
         Err(err) => {
@@ -649,6 +661,108 @@ mod tests {
                 _ => None,
             })
             .next_back()
+    }
+
+    /// Leaves a `-wal` beside `path` that holds a row, and hands back the
+    /// connection keeping it there: the last one to close checkpoints
+    /// the file and removes it.
+    fn a_writer_in_wal_mode(path: &Path, page_size: u32) -> Connection {
+        let conn = Connection::open(path).expect("create");
+        conn.execute_batch(&format!(
+            "PRAGMA page_size = {page_size};
+             PRAGMA journal_mode = WAL;
+             CREATE TABLE entries(id INTEGER PRIMARY KEY, body TEXT);
+             INSERT INTO entries VALUES(1, 'from the wal');"
+        ))
+        .expect("seed");
+        conn
+    }
+
+    fn wal_beside(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push("-wal");
+        name.into()
+    }
+
+    async fn assert_refused_for_its_wal(db: &Path) {
+        let out = drain(SqliteScanner::new(
+            db,
+            "SELECT id, body FROM entries",
+            columns(),
+        ))
+        .await;
+        assert_eq!(out.len(), 1, "a refusal and no row: {out:?}");
+        let err = out[0].as_ref().expect_err("the pair is refused");
+        assert!(
+            matches!(err, SourceError::Source(_)),
+            "what is wrong is the files, not the settings: {err}"
+        );
+        assert!(
+            err.to_string().contains("-wal was not written for this"),
+            "and by this check, not by SQLite: {err}"
+        );
+    }
+
+    /// Both directions, because which of the two sizes is larger decides
+    /// what SQLite does with the pair and nothing about whether it is
+    /// one.
+    #[tokio::test]
+    async fn a_wal_of_another_page_size_is_refused() {
+        for (db_size, wal_size) in [(4096, 8192), (8192, 4096), (65_536, 4096)] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let db = tmp.path().join("db.sqlite");
+            // Closed, so its own `-wal` is gone and its pages are home.
+            drop(a_writer_in_wal_mode(&db, db_size));
+
+            let other = tmp.path().join("other.sqlite");
+            let writer = a_writer_in_wal_mode(&other, wal_size);
+            std::fs::copy(wal_beside(&other), wal_beside(&db)).expect("copy");
+            drop(writer);
+
+            assert_refused_for_its_wal(&db).await;
+        }
+    }
+
+    /// The `-wal` SQLite reads for a symlink is the target's, so the one
+    /// that has to be looked at is too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mismatched_wal_is_found_through_a_symlink() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = tmp.path().join("db.sqlite");
+        drop(a_writer_in_wal_mode(&db, 4096));
+        let other = tmp.path().join("other.sqlite");
+        let writer = a_writer_in_wal_mode(&other, 8192);
+        std::fs::copy(wal_beside(&other), wal_beside(&db)).expect("copy");
+        drop(writer);
+
+        let link = tmp.path().join("link.sqlite");
+        std::os::unix::fs::symlink(&db, &link).expect("symlink");
+        assert_refused_for_its_wal(&link).await;
+    }
+
+    /// The database somebody is still writing to, which is the ordinary
+    /// one to point this scanner at. Its row is only in the `-wal`. At
+    /// 65536 the two headers spell the same size differently.
+    #[tokio::test]
+    async fn a_wal_of_the_same_page_size_is_read() {
+        for page_size in [512, 4096, 65_536] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let db = tmp.path().join("live.sqlite");
+            let writer = a_writer_in_wal_mode(&db, page_size);
+            assert!(wal_beside(&db).exists(), "the writer left a -wal");
+
+            let out = drain(SqliteScanner::new(
+                &db,
+                "SELECT id, body FROM entries",
+                columns(),
+            ))
+            .await;
+            assert_eq!(out.len(), 1, "at {page_size}: {out:?}");
+            let item = out[0].as_ref().expect("the row is read");
+            assert_eq!(item.payload, b"from the wal", "at {page_size}");
+            drop(writer);
+        }
     }
 
     /// The classification is only worth having if a scanner can fill it
