@@ -31,7 +31,7 @@ sha2 = { workspace = true }
 # The de-facto Rust ONNX Runtime binding; the rc line is the released
 # one (2.0.0 final has not shipped), pinned to an exact rc because rc
 # releases may break API between each other.
-ort = { version = "=2.0.0-rc.13", optional = true }
+ort = { version = "=2.0.0-rc.15", optional = true }
 # Reads the package's tokenizer.json (the Gemma tokenizer SigLIP 2
 # ships); no training features wanted.
 tokenizers = { version = "0.23", optional = true, default-features = false, features = [
