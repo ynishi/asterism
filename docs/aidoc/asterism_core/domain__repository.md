@@ -72,7 +72,7 @@ projection instead of full `Asset` entities.
 - `ImportDefinitionRepository` — Persistence port for stored imports and the record of running them
 - `ImportStateRepository` — Persistence port for an importer's resumption point
 - `InstanceRepository` — Persistence port for the instance identity record (`instance`
-- `JobQueue` — Port for enqueueing background jobs. The adapter wraps `apalis`
+- `JobQueue` — Port for enqueueing background jobs. The adapter writes to
 - `MaterialLayerRepository` — Persistence port for [`MaterialLayer`] — the bands of marks over an
 - `MaterialMarkRepository` — Persistence port for [`MaterialMark`] — the marks placed into an
 - `ModalityRepository` — Persistence port for the [`ModalityDef`] master (`modality` table).

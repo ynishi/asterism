@@ -15,7 +15,7 @@
     {
       "path": "asterism_server::core_init",
       "kind": "module",
-      "docs": "Backend initialisation — the whole service graph, assembled once.\n\nIts caller in the product is `asterism-ui`; its other callers are\nthe end-to-end tests, which want the same graph over a tempdir. Two\nthings differ between them: the progress emitter (`TauriEmitter` in\nthe UI, the stderr [`LogEmitter`] elsewhere) and whether a job-worker\n`Monitor` is spawned, which is [`JobWorker`]. Everything else lives\nhere so the ~160 lines of DI wiring are written once.\n\nCallers wrap the returned [`CoreCtx`] into their own context struct\n(`ServerCtx` / `AppState`) and add nothing to it. A service assembled\nin one wrapper instead of here would be reachable from that\ntransport alone, which is how the Asset comment thread ended up with\nfour Tauri commands and no HTTP route."
+      "docs": "Backend initialisation — the whole service graph, assembled once.\n\nIts caller in the product is `asterism-ui`; its other callers are\nthe end-to-end tests, which want the same graph over a tempdir. Two\nthings differ between them: the progress emitter (`TauriEmitter` in\nthe UI, the stderr [`LogEmitter`] elsewhere) and whether a job\nworker is spawned, which is [`JobWorker`]. Everything else lives\nhere so the ~160 lines of DI wiring are written once.\n\nCallers wrap the returned [`CoreCtx`] into their own context struct\n(`ServerCtx` / `AppState`) and add nothing to it. A service assembled\nin one wrapper instead of here would be reachable from that\ntransport alone, which is how the Asset comment thread ended up with\nfour Tauri commands and no HTTP route."
     },
     {
       "path": "asterism_server::core_init::CoreCtx",

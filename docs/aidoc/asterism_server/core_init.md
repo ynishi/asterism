@@ -5,8 +5,8 @@ Backend initialisation — the whole service graph, assembled once.
 Its caller in the product is `asterism-ui`; its other callers are
 the end-to-end tests, which want the same graph over a tempdir. Two
 things differ between them: the progress emitter (`TauriEmitter` in
-the UI, the stderr [`LogEmitter`] elsewhere) and whether a job-worker
-`Monitor` is spawned, which is [`JobWorker`]. Everything else lives
+the UI, the stderr [`LogEmitter`] elsewhere) and whether a job
+worker is spawned, which is [`JobWorker`]. Everything else lives
 here so the ~160 lines of DI wiring are written once.
 
 Callers wrap the returned [`CoreCtx`] into their own context struct

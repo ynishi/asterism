@@ -280,7 +280,7 @@
 - [asterism-infra::generator_params](asterism_infra/generator_params.md): Reading generator parameters out of stored metadata rows — the
 - [asterism-infra::heads](asterism_infra/heads.md): Trained-head storage (#132 phase 2): the artifact a training run
 - [asterism-infra::import_launcher](asterism_infra/import_launcher.md): Starting `asterism-import`, and the two things that is really about.
-- [asterism-infra::jobs](asterism_infra/jobs.md): Job engine — apalis with the `apalis-sql` SQLite backend.
+- [asterism-infra::jobs](asterism_infra/jobs.md): Job engine — the apalis worker over `apalis-sqlite`'s queue.
 - [asterism-infra::jobs::chapter_ffmetadata](asterism_infra/jobs__chapter_ffmetadata.md): Reading a container's declared chapter list through an external
 - [asterism-infra::jobs::handlers](asterism_infra/jobs__handlers.md): Pipeline job handlers: `cover_gen`, `auto_tag`, `edge_rebuild`.
 - [asterism-infra::jobs::preview_ffmpeg](asterism_infra/jobs__preview_ffmpeg.md): Preview-rendition transcode: an unplayable video in, an H.264 MP4
