@@ -25,8 +25,8 @@
 //! the reified assets facts rather than guesses.
 //!
 //! **Why `JobWorker::None`.** Stronger here than in the sibling
-//! file. It opens the job queue without spawning a worker
-//! `Monitor`, so the `DispatchRun` job that `DispatchService::create`
+//! file. It opens the job queue without spawning a worker,
+//! so the `DispatchRun` job that `DispatchService::create`
 //! enqueues sits there and the test is the only thing advancing the
 //! state machine. With a worker spawned it would pick the same dispatch up
 //! and **POST to the fake a second time** — the tick count, the

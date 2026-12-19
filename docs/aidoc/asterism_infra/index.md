@@ -18,7 +18,7 @@ this crate.
   filesystem and are served through Tauri's asset protocol, while
   thumbnails will be cached as SQLite BLOBs. `walkdir`, `notify`,
   `image`, `rayon`, and `kamadak-exif` are wired for future use.
-- **Job engine** — apalis + apalis-sql (SQLite backend) coexists with
+- **Job engine** — apalis over `apalis-sqlite` coexists with
   `rusqlite-isle` on the same SQLite file. The engine owns the job
   lifecycle; adapters here expose it to the domain through the
   `JobQueue` port.
@@ -35,7 +35,8 @@ this crate.
   never traits.
 - **`libsqlite3-sys` cluster alignment.** `rusqlite-isle` publishes
   separate release lines per `libsqlite3-sys` cluster; we pin to the
-  line that lines up with `apalis-sql` (see the workspace `Cargo.toml`).
+  line that lines up with `apalis-sqlite` (see the workspace
+  `Cargo.toml`).
 
 ## Modules
 
@@ -48,7 +49,7 @@ this crate.
 - [`generator_params`](generator_params.md): Reading generator parameters out of stored metadata rows — the
 - [`heads`](heads.md): Trained-head storage (#132 phase 2): the artifact a training run
 - [`import_launcher`](import_launcher.md): Starting `asterism-import`, and the two things that is really about.
-- [`jobs`](jobs.md): Job engine — apalis with the `apalis-sql` SQLite backend.
+- [`jobs`](jobs.md): Job engine — the apalis worker over `apalis-sqlite`'s queue.
 - [`jobs::chapter_ffmetadata`](jobs__chapter_ffmetadata.md): Reading a container's declared chapter list through an external
 - [`jobs::handlers`](jobs__handlers.md): Pipeline job handlers: `cover_gen`, `auto_tag`, `edge_rebuild`.
 - [`jobs::preview_ffmpeg`](jobs__preview_ffmpeg.md): Preview-rendition transcode: an unplayable video in, an H.264 MP4

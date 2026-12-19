@@ -45,7 +45,7 @@
     {
       "path": "asterism_infra::dispatch",
       "kind": "module",
-      "docs": "Outbound-dispatch runtime — `ExporterRegistry` plus the apalis\n`DispatchRun` handler.\n\nThe registry is a simple `HashMap<slug, Arc<dyn Exporter>>` shared\nthrough `JobDeps`. Server / Tauri boot picks the concrete exporters\nand registers them here; the runner looks them up by slug on every\npoll cycle.\n\n`DispatchRun` drives one dispatch through `dispatch → poll →\nharvest → reify`. Re-enqueue between polls is done by pushing a new\n`DispatchRun` job with the same payload (apalis 0.7 does not\nexpose a native delayed-retry hook) — combined with the\nterminal-state guard on the domain side, the loop is safe against\nduplicated worker picks."
+      "docs": "Outbound-dispatch runtime — `ExporterRegistry` plus the apalis\n`DispatchRun` handler.\n\nThe registry is a simple `HashMap<slug, Arc<dyn Exporter>>` shared\nthrough `JobDeps`. Server / Tauri boot picks the concrete exporters\nand registers them here; the runner looks them up by slug on every\npoll cycle.\n\n`DispatchRun` drives one dispatch through `dispatch → poll →\nharvest → reify`. Re-enqueue between polls is done by pushing a new\n`DispatchRun` job with the same payload (the queue's\nadapter has no delayed retry) — combined with the\nterminal-state guard on the domain side, the loop is safe against\nduplicated worker picks."
     },
     {
       "path": "asterism_infra::dispatch::runtime",
@@ -330,7 +330,7 @@
     {
       "path": "asterism_infra::jobs",
       "kind": "module",
-      "docs": "Job engine — apalis with the `apalis-sql` SQLite backend.\n\n## Contents\n\n- [`AsterismJob`] — the queue payload. A single typed queue holds every\n  kind of job; the kind is carried in a slug field.\n- [`SqliteJobQueue`] — implementation of the `JobQueue` port from\n  `asterism-core`.\n- [`start`] — runs `SqliteStorage::setup` and spawns the worker\n  `Monitor` on a tokio task.\n\n## Coexistence with `rusqlite-isle`\n\n`apalis-sql` reaches SQLite through `sqlx 0.8` (which uses\n`libsqlite3-sys 0.30`). The workspace pins `rusqlite-isle` to the\nrelease line built against the same cluster, so both stacks link\nagainst a single copy of `sqlite3`. Job persistence tables (`Jobs`,\nand so on) are created by `SqliteStorage::setup` inside the same DB\nfile as the domain tables — they are owned by apalis, and the domain\nnever mirrors them.\n\n## Handlers\n\n[`handlers`] holds the per-kind implementations: `cover_gen`\n(modality-specific heuristic), `auto_tag` (keyword extraction + tag\nmaterialisation), and `edge_rebuild` (windowed incremental rebuild via\n`plan_edges`). `asset_add`, `persona_import`, and `index_rebuild` are\nfuture work."
+      "docs": "Job engine — the apalis worker over `apalis-sqlite`'s queue.\n\n## Contents\n\n- [`AsterismJob`] — the queue payload. A single typed queue holds every\n  kind of job; the kind is carried in a slug field.\n- [`SqliteJobQueue`] — implementation of the `JobQueue` port from\n  `asterism-core`.\n- [`start`] — runs apalis' migrations and spawns the worker on a\n  tokio task.\n\n## Coexistence with `rusqlite-isle`\n\n`apalis-sqlite` reaches SQLite through `sqlx 0.9`, and the domain\ntables are reached through `rusqlite`. The workspace holds the two on\nversions that agree on `libsqlite3-sys`, so both stacks link against\na single copy of `sqlite3`. Job persistence tables (`Jobs`, and so\non) are created by `apalis-sqlite`'s migrations inside the same DB\nfile as the domain tables — they are owned by apalis, and the domain\nnever mirrors them.\n\n## What is apalis' and what is ours\n\nThe schema, the claim / ack / heartbeat / orphan queries and the\nworker loop are apalis'. The piece that decides *when* those queries\nrun, and what happens when one fails, is `JobPoll`: see there for\nwhy `SqliteStorage` is not used as the worker's backend.\n\n## Handlers\n\n[`handlers`] holds the per-kind implementations: `cover_gen`\n(modality-specific heuristic), `auto_tag` (keyword extraction + tag\nmaterialisation), and `edge_rebuild` (windowed incremental rebuild via\n`plan_edges`). `asset_add`, `persona_import`, and `index_rebuild` are\nfuture work."
     },
     {
       "path": "asterism_infra::jobs::AsterismJob",
@@ -340,7 +340,7 @@
     {
       "path": "asterism_infra::jobs::JOB_POOL_BUSY_TIMEOUT",
       "kind": "constant",
-      "docs": "How long a job-pool connection waits on a locked database before\nits statement fails with `SQLITE_BUSY`.\n\nLonger than the catalogue connections' timeout (`sqlite::open`)\nbecause the two share one file, and SQLite has one write lock per\nfile: every claim, ack and enqueue here queues behind whatever\ncatalogue transaction a handler or a request is holding, and behind\nthe other process's writes too. This pool used to take sqlx's\ndefault of 5 s, and a Windows CI runner exceeded it — the claim\n`UPDATE Jobs … RETURNING *` waited 5.5 s and failed (#309, run\n36533184789). A statement that waits is cheap; one that fails costs\nmore here than elsewhere: a failed ack leaves a finished job\n`Running` under a worker whose heartbeat keeps it out of the orphan\nsweep, so it runs again only after the process restarts, and a\nfailed claim ends the poll stream ([`RestartingPoll`] is what\nreopens it). Raising this makes a failure rarer; it does not make\none survivable, which is why the restart exists regardless.\n\nGiving the queue a file of its own would remove the contention\nrather than wait it out, but it moves `Jobs` out from under every\nprofile that already has rows in it, which is a migration and not a\ntimeout."
+      "docs": "How long a job-pool connection waits on a locked database before\nits statement fails with `SQLITE_BUSY`.\n\nLonger than the catalogue connections' timeout (`sqlite::open`)\nbecause the two share one file, and SQLite has one write lock per\nfile: every claim, ack and enqueue here queues behind whatever\ncatalogue transaction a handler or a request is holding, and behind\nthe other process's writes too. This pool used to take sqlx's\ndefault of 5 s, and a Windows CI runner exceeded it — a claim waited\n5.5 s and failed (#309, run 36533184789). A statement that fails is\nrun again (`JobPoll`, `run_job`), so this does not decide whether\nthe queue survives a held lock. It decides how often one is reported.\n\nGiving the queue a file of its own would remove the contention\nrather than wait it out, but it moves `Jobs` out from under every\nprofile that already has rows in it, which is a migration and not a\ntimeout."
     },
     {
       "path": "asterism_infra::jobs::JobDeps",
@@ -370,12 +370,7 @@
     {
       "path": "asterism_infra::jobs::SqliteJobQueue",
       "kind": "struct",
-      "docs": "Implementation of `JobQueue` on top of apalis' `SqliteStorage`."
-    },
-    {
-      "path": "asterism_infra::jobs::SqlitePool",
-      "kind": "type_alias",
-      "docs": "Re-export the sqlx-side pool type so downstream crates (server /\nTauri UI) can carry a handle without pulling `apalis_sql::sqlite`\ndirectly."
+      "docs": "Implementation of `JobQueue` on top of apalis' `Jobs` table."
     },
     {
       "path": "asterism_infra::jobs::chapter_ffmetadata",
@@ -540,7 +535,7 @@
     {
       "path": "asterism_infra::jobs::jobs_depth",
       "kind": "function",
-      "docs": "Reads [`JobsDepth`] off the apalis `Jobs` table.\n\n`Killed` / `Retry` rows count towards none of the four fields, the\nsame way [`jobs_snapshot`] leaves them out of its four counters. A\ndrain check therefore asks `pending + running == 0`: those are the\ntwo states that still owe work."
+      "docs": "Reads [`JobsDepth`] off the apalis `Jobs` table.\n\nA claim writes `Queued`, and that is where a row stays until its run\nends: `JobPoll` claims one job when a worker slot is free, so\nthere is no claimed-but-waiting state worth a second write. Both\n`Queued` and `Running` therefore count as running.\n\n`Killed` rows count towards none of the four fields, the\nsame way [`jobs_snapshot`] leaves them out of its four counters. A\ndrain check therefore asks `pending + running == 0`: those are the\ntwo states that still owe work."
     },
     {
       "path": "asterism_infra::jobs::jobs_snapshot",
@@ -555,7 +550,7 @@
     {
       "path": "asterism_infra::jobs::open_queue",
       "kind": "function",
-      "docs": "Opens the job queue: runs `SqliteStorage::setup`, creates the\nsnapshot-poll indexes, and wraps the storage in a [`SqliteJobQueue`].\n\nThis is the enqueue-only half of [`start`] — no worker `Monitor` is\nspawned, so the returned queue can push jobs but nothing in this\nprocess consumes them. Used by read-only consumers (the standalone\nserver) that share the apalis DB with a worker-running process (the\nTauri UI) which drains the queue."
+      "docs": "Opens the job queue: runs apalis' migrations, creates the\nsnapshot-poll indexes, and wraps the pool in a [`SqliteJobQueue`].\n\nThe migrations are run directly rather than through\n`SqliteStorage::setup`, which first sets `synchronous = OFF` on the\npool it is given. This pool's file is the catalogue, where a power\ncut under that setting can corrupt the database.\n\nThis is the enqueue-only half of [`start`] — no worker is\nspawned, so the returned queue can push jobs but nothing in this\nprocess consumes them. Used by read-only consumers (the standalone\nserver) that share the apalis DB with a worker-running process (the\nTauri UI) which drains the queue."
     },
     {
       "path": "asterism_infra::jobs::preview_ffmpeg",
@@ -575,12 +570,12 @@
     {
       "path": "asterism_infra::jobs::start",
       "kind": "function",
-      "docs": "Starts the job engine: opens the queue ([`open_queue`]) and spawns a\nworker `Monitor` ([`start_workers`]).\n\n`concurrency` is the caller-resolved worker count; `None` defers to\n`available_parallelism`. The composition root reads it from the\n`jobs.concurrency` setting, so the value survives a restart and\n`ASTERISM_JOB_CONCURRENCY` still applies while nothing is stored —\nboth arrive through the one resolution stack rather than through a\nsecond env read here.\n\nThe returned [`SqliteJobQueue`] is what application services hold on\nto for enqueueing. The monitor runs for the lifetime of the process;\ngraceful shutdown is a future addition."
+      "docs": "Starts the job engine: opens the queue ([`open_queue`]) and spawns a\nworker ([`start_workers`]).\n\n`concurrency` is the caller-resolved worker count; `None` defers to\n`available_parallelism`. The composition root reads it from the\n`jobs.concurrency` setting, so the value survives a restart and\n`ASTERISM_JOB_CONCURRENCY` still applies while nothing is stored —\nboth arrive through the one resolution stack rather than through a\nsecond env read here.\n\nThe returned [`SqliteJobQueue`] is what application services hold on\nto for enqueueing. The worker runs for the lifetime of the process;\ngraceful shutdown is a future addition."
     },
     {
       "path": "asterism_infra::jobs::start_workers",
       "kind": "function",
-      "docs": "Spawns the worker `Monitor` for an already-opened queue on a tokio\ntask. The monitor runs for the lifetime of the process; graceful\nshutdown is a future addition.\n\nSplit out of [`start`] so consumers can choose enqueue-only\n([`open_queue`] alone) versus enqueue + consume ([`open_queue`] +\nthis)."
+      "docs": "Spawns the worker for an already-opened queue on a tokio task. It\nruns for the lifetime of the process; graceful\nshutdown is a future addition.\n\nSplit out of [`start`] so consumers can choose enqueue-only\n([`open_queue`] alone) versus enqueue + consume ([`open_queue`] +\nthis)."
     },
     {
       "path": "asterism_infra::jobs::thumb_ffmpeg",
@@ -930,7 +925,7 @@
     {
       "path": "asterism_infra::sqlite::migrations",
       "kind": "module",
-      "docs": "SQLite schema migrations — `PRAGMA user_version` scheme.\n\n## How it works\n\n`MIGRATIONS[i]` is the DDL batch that upgrades from version `i` to\n`i + 1`. [`migrate`] applies every pending batch inside its own\ntransaction and bumps `user_version` on success. **Never rewrite a\npast batch** — schema changes go at the end (append-only, mirroring\nthe discipline used elsewhere in the workspace).\n\n## Schema decisions\n\n- **Ids are 16-byte BLOBs (UUID v7).** Smaller index footprint than\n  36-byte TEXT ids at Asterism's 100k+ scale. The `uuid` feature of\n  `rusqlite` provides the `ToSql` / `FromSql` bridge.\n- **Timestamps are `INTEGER` (unix epoch ms).** Range filters and sorts\n  use indexes directly; ISO 8601 TEXT would be readable but slower and\n  larger.\n- **`STRICT` tables** disallow implicit type conversion (SQLite 3.37+\n  is bundled by `rusqlite`).\n- **Visibility is split into two columns** (`vis_restricted` and\n  `vis_sharing` as a JSON array). This lets the visibility filter be\n  written directly with the JSON1 extension.\n- **`labels` / `keywords` / `extra` are JSON TEXT.** They stay\n  denormalised until a query needs to join on them.\n- **No dedicated `job` table.** Job persistence is owned by\n  `apalis-sql`, which creates its own table (`Jobs`, and so on) inside\n  the same DB via `SqliteStorage::setup`. Duplicating that in a\n  domain-side mirror would give us two sources of truth for the same\n  data."
+      "docs": "SQLite schema migrations — `PRAGMA user_version` scheme.\n\n## How it works\n\n`MIGRATIONS[i]` is the DDL batch that upgrades from version `i` to\n`i + 1`. [`migrate`] applies every pending batch inside its own\ntransaction and bumps `user_version` on success. **Never rewrite a\npast batch** — schema changes go at the end (append-only, mirroring\nthe discipline used elsewhere in the workspace).\n\n## Schema decisions\n\n- **Ids are 16-byte BLOBs (UUID v7).** Smaller index footprint than\n  36-byte TEXT ids at Asterism's 100k+ scale. The `uuid` feature of\n  `rusqlite` provides the `ToSql` / `FromSql` bridge.\n- **Timestamps are `INTEGER` (unix epoch ms).** Range filters and sorts\n  use indexes directly; ISO 8601 TEXT would be readable but slower and\n  larger.\n- **`STRICT` tables** disallow implicit type conversion (SQLite 3.37+\n  is bundled by `rusqlite`).\n- **Visibility is split into two columns** (`vis_restricted` and\n  `vis_sharing` as a JSON array). This lets the visibility filter be\n  written directly with the JSON1 extension.\n- **`labels` / `keywords` / `extra` are JSON TEXT.** They stay\n  denormalised until a query needs to join on them.\n- **No dedicated `job` table.** Job persistence is owned by\n  `apalis-sqlite`, whose own migrations create its tables (`Jobs`, and\n  so on) inside the same DB (`jobs::open_queue`). Duplicating that in a\n  domain-side mirror would give us two sources of truth for the same\n  data."
     },
     {
       "path": "asterism_infra::sqlite::migrations::LATEST_VERSION",

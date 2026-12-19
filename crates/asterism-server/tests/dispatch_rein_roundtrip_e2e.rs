@@ -19,7 +19,7 @@
 //! the real `FileExporter` behind it.
 //!
 //! **Why `JobWorker::None`.** It opens the job queue without spawning
-//! a worker `Monitor`, and that is the whole of what it asks for —
+//! a job worker, and that is the whole of what it asks for —
 //! which is the point of the type. Its predecessor bundled the answer
 //! with a read-only index and two skipped startup sweeps, so this note
 //! used to have to explain which part of a mode it meant.

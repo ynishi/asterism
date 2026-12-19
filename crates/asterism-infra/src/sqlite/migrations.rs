@@ -24,8 +24,8 @@
 //! - **`labels` / `keywords` / `extra` are JSON TEXT.** They stay
 //!   denormalised until a query needs to join on them.
 //! - **No dedicated `job` table.** Job persistence is owned by
-//!   `apalis-sql`, which creates its own table (`Jobs`, and so on) inside
-//!   the same DB via `SqliteStorage::setup`. Duplicating that in a
+//!   `apalis-sqlite`, whose own migrations create its tables (`Jobs`, and
+//!   so on) inside the same DB (`jobs::open_queue`). Duplicating that in a
 //!   domain-side mirror would give us two sources of truth for the same
 //!   data.
 

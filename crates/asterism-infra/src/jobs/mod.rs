@@ -1,4 +1,4 @@
-//! Job engine — apalis with the `apalis-sql` SQLite backend.
+//! Job engine — the apalis worker over `apalis-sqlite`'s queue.
 //!
 //! ## Contents
 //!
@@ -6,18 +6,25 @@
 //!   kind of job; the kind is carried in a slug field.
 //! - [`SqliteJobQueue`] — implementation of the `JobQueue` port from
 //!   `asterism-core`.
-//! - [`start`] — runs `SqliteStorage::setup` and spawns the worker
-//!   `Monitor` on a tokio task.
+//! - [`start`] — runs apalis' migrations and spawns the worker on a
+//!   tokio task.
 //!
 //! ## Coexistence with `rusqlite-isle`
 //!
-//! `apalis-sql` reaches SQLite through `sqlx 0.8` (which uses
-//! `libsqlite3-sys 0.30`). The workspace pins `rusqlite-isle` to the
-//! release line built against the same cluster, so both stacks link
-//! against a single copy of `sqlite3`. Job persistence tables (`Jobs`,
-//! and so on) are created by `SqliteStorage::setup` inside the same DB
+//! `apalis-sqlite` reaches SQLite through `sqlx 0.9`, and the domain
+//! tables are reached through `rusqlite`. The workspace holds the two on
+//! versions that agree on `libsqlite3-sys`, so both stacks link against
+//! a single copy of `sqlite3`. Job persistence tables (`Jobs`, and so
+//! on) are created by `apalis-sqlite`'s migrations inside the same DB
 //! file as the domain tables — they are owned by apalis, and the domain
 //! never mirrors them.
+//!
+//! ## What is apalis' and what is ours
+//!
+//! The schema, the claim / ack / heartbeat / orphan queries and the
+//! worker loop are apalis'. The piece that decides *when* those queries
+//! run, and what happens when one fails, is `JobPoll`: see there for
+//! why `SqliteStorage` is not used as the worker's backend.
 //!
 //! ## Handlers
 //!
@@ -37,15 +44,16 @@ pub mod thumb_macos;
 pub mod thumb_video;
 
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use apalis::prelude::*;
-use apalis_sql::sqlite::{SqlitePool as InternalSqlitePool, SqliteStorage};
-use apalis_sql::sqlx;
+use apalis_core::backend::{BackendConfig, WorkerFilter, finalize::Ephemeral};
+use apalis_sqlite::queries;
+use tower_layer::Identity;
 
 /// Re-export the sqlx-side pool type so downstream crates (server /
-/// Tauri UI) can carry a handle without pulling `apalis_sql::sqlite`
-/// directly.
-pub type SqlitePool = InternalSqlitePool;
+/// Tauri UI) can carry a handle without depending on sqlx themselves.
+pub use apalis_sqlite::SqlitePool;
 use asterism_core::domain::job::JobKind;
 use asterism_core::domain::repository::{JobQueue, ProgressEmitter};
 use asterism_core::domain::value::Progress;
@@ -240,10 +248,18 @@ pub struct JobEnv {
     pub queue: SqliteJobQueue,
 }
 
-/// Implementation of `JobQueue` on top of apalis' `SqliteStorage`.
+/// The `Jobs.job_type` every row of this queue carries.
+///
+/// The type's name because that is what apalis derived for a typed
+/// storage, so the rows a profile already holds stay in this queue.
+fn queue_name() -> &'static str {
+    std::any::type_name::<AsterismJob>()
+}
+
+/// Implementation of `JobQueue` on top of apalis' `Jobs` table.
 #[derive(Clone)]
 pub struct SqliteJobQueue {
-    storage: SqliteStorage<AsterismJob>,
+    pool: SqlitePool,
 }
 
 #[async_trait]
@@ -262,62 +278,43 @@ impl JobQueue for SqliteJobQueue {
         payload: serde_json::Value,
         priority: i32,
     ) -> Result<String, DomainError> {
-        // `SqliteStorage` is pool-backed and cheap to clone; `push` takes
-        // `&mut self`, so we clone the handle locally.
-        let mut storage = self.storage.clone();
-        let parts = storage
-            .push(AsterismJob {
-                kind: kind.as_str().to_string(),
-                payload,
-            })
+        let infra =
+            |e: &dyn std::fmt::Display| DomainError::Infra(anyhow::anyhow!("job push failed: {e}"));
+        let job = serde_json::to_vec(&AsterismJob {
+            kind: kind.as_str().to_string(),
+            payload,
+        })
+        .map_err(|e| infra(&e))?;
+        // Named here rather than left to `push_tasks`, which generates
+        // one and does not say which.
+        let task_id = ulid::Ulid::generate();
+        // Higher = claimed first. apalis' priority is unsigned; nothing
+        // asks for below-normal, and a caller that did gets normal.
+        let task = TaskBuilder::new(job)
+            .task_id(TaskId::from_ulid(task_id))
+            .priority(usize::try_from(priority).unwrap_or(0))
+            .build();
+        let mut conn = self.pool.acquire().await.map_err(|e| infra(&e))?;
+        queries::push_tasks(&mut *conn, queue_name(), &[task])
             .await
-            .map_err(|e| DomainError::Infra(anyhow::anyhow!("job push failed: {e}")))?;
-        let task_id = parts.task_id.to_string();
-        // apalis' typed API does not expose a "push at priority"
-        // shortcut, so we bump the `priority` column directly. Higher
-        // = popped first (the fetch query orders by priority DESC).
-        // Skipping the update when priority is 0 avoids a round-trip
-        // for the common case.
-        if priority != 0 {
-            let pool = storage.pool().clone();
-            let task_id_owned = task_id.clone();
-            if let Err(err) = sqlx::query("UPDATE Jobs SET priority = ? WHERE id = ?")
-                .bind(priority as i64)
-                .bind(&task_id_owned)
-                .execute(&pool)
-                .await
-            {
-                // Enqueue itself succeeded; downgrading priority to a
-                // warning keeps the job runnable at normal FIFO.
-                tracing::warn!(
-                    event = "diag.jobs.priority_bump_failed",
-                    task_id = %task_id_owned,
-                    priority,
-                    error = %err,
-                    "priority bump failed"
-                );
-            }
-        }
-        Ok(task_id)
+            .map_err(|e| infra(&e))?;
+        Ok(task_id.to_string())
     }
 
     async fn has_pending_batch(&self, kind: JobKind) -> Result<bool, DomainError> {
-        // `Pending` only, per the trait contract: a `Running` row
-        // orphaned by a crash is never fetched again (the worker fetch
-        // targets Pending / Failed / Retry and no orphan-reenqueue is
-        // configured), so counting it would suppress the startup
-        // backfill forever after one crash. Served by
-        // `idx_jobs_kind_status` (kind-expression prefix).
-        let storage = self.storage.clone();
-        let pool = storage.pool().clone();
+        // `Pending` only, per the trait contract: a claimed row may be
+        // one a crash left behind, and counting it would suppress the
+        // startup backfill until the orphan sweep hands it back (see
+        // [`ORPHANED_AFTER`]). Served by `idx_jobs_kind_status`
+        // (kind-expression prefix).
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM Jobs \
-              WHERE json_extract(job, '$.kind') = ? \
+              WHERE json_extract(CAST(job AS TEXT), '$.kind') = ? \
                 AND status = 'Pending' \
-                AND json_extract(job, '$.payload.batch') = 1",
+                AND json_extract(CAST(job AS TEXT), '$.payload.batch') = 1",
         )
         .bind(kind.as_str())
-        .fetch_one(&pool)
+        .fetch_one(&self.pool)
         .await
         .map_err(|e| DomainError::Infra(anyhow::anyhow!("pending batch probe failed: {e}")))?;
         Ok(count > 0)
@@ -373,12 +370,10 @@ impl JobOutcome {
 ///
 /// A plain call after the handler would miss exactly the runs most
 /// worth recording: a panicking handler unwinds past it, leaving no
-/// trace anywhere — apalis 0.7 has no panic-catching layer wired here,
-/// and the `Jobs` row it abandons stays `Running` indefinitely because
-/// this process keeps its worker heartbeat alive, so the orphan
-/// re-enqueue sweep never claims it. `Drop` runs on the unwind, so the
-/// row exists either way; the panic itself still propagates, because
-/// swallowing it here would hide a bug rather than record one.
+/// trace of which job it was or how long it ran. `Drop` runs on the
+/// unwind, so the row exists either way. The panic itself is not
+/// swallowed here: it carries on to [`run_job`], which settles the
+/// queue row and reports it.
 struct RunRecord {
     task_id: String,
     job_kind: String,
@@ -439,22 +434,17 @@ impl Drop for RunRecord {
 /// The record goes out through `tracing`. That keeps the durable write
 /// off this task, though the stderr layer on the same event is still a
 /// synchronous write here.
-async fn handle_asterism_job(
-    job: AsterismJob,
-    task_id: TaskId,
-    attempt: Attempt,
-    env: Data<Arc<JobEnv>>,
-) {
+async fn handle_asterism_job(job: AsterismJob, task_id: &TaskId, attempt: usize, env: &JobEnv) {
     // Emits on the way out, whichever way that is.
     let mut record = RunRecord {
         task_id: task_id.to_string(),
         job_kind: job.kind.clone(),
         // apalis increments before calling us, so this is 1 on a first
         // run. It counts *claims*, not retries: nothing here re-queues
-        // on failure, so a value above 1 means the previous claim was
-        // reclaimed by the orphan sweep — the one trace an interrupted
-        // run leaves behind.
-        attempt: attempt.current() as i64,
+        // on failure, so a value above 1 means an earlier claim was
+        // handed back by the orphan sweep — the one trace an
+        // interrupted run leaves behind.
+        attempt: attempt as i64,
         started: std::time::Instant::now(),
         outcome: None,
         detail: String::new(),
@@ -462,13 +452,13 @@ async fn handle_asterism_job(
     // `Skipped` is decided here rather than inferred from the message:
     // these arms return `Ok` so the queue row settles, but nothing ran.
     let (result, skipped) = match JobKind::parse(&job.kind) {
-        Ok(JobKind::CoverGen) => (handlers::cover_gen(&env, &job.payload).await, false),
-        Ok(JobKind::ThumbGen) => (handlers::thumb_gen(&env, &job.payload).await, false),
-        Ok(JobKind::AutoTag) => (handlers::auto_tag(&env, &job.payload).await, false),
-        Ok(JobKind::EdgeRebuild) => (handlers::edge_rebuild(&env, &job.payload).await, false),
-        Ok(JobKind::SessionRebuild) => (handlers::session_rebuild(&env, &job.payload).await, false),
-        Ok(JobKind::IndexRebuild) => (handlers::index_rebuild(&env, &job.payload).await, false),
-        Ok(JobKind::MaterialText) => (handlers::material_text(&env, &job.payload).await, false),
+        Ok(JobKind::CoverGen) => (handlers::cover_gen(env, &job.payload).await, false),
+        Ok(JobKind::ThumbGen) => (handlers::thumb_gen(env, &job.payload).await, false),
+        Ok(JobKind::AutoTag) => (handlers::auto_tag(env, &job.payload).await, false),
+        Ok(JobKind::EdgeRebuild) => (handlers::edge_rebuild(env, &job.payload).await, false),
+        Ok(JobKind::SessionRebuild) => (handlers::session_rebuild(env, &job.payload).await, false),
+        Ok(JobKind::IndexRebuild) => (handlers::index_rebuild(env, &job.payload).await, false),
+        Ok(JobKind::MaterialText) => (handlers::material_text(env, &job.payload).await, false),
         Ok(JobKind::DispatchRun) => match env.deps.dispatch.get() {
             Some(rt) => (run_dispatch_run(rt, &job.payload).await, false),
             None => (
@@ -477,21 +467,21 @@ async fn handle_asterism_job(
             ),
         },
         Ok(JobKind::QueryGroupRefresh) => (
-            handlers::query_group_refresh(&env, &job.payload).await,
+            handlers::query_group_refresh(env, &job.payload).await,
             false,
         ),
         Ok(JobKind::ObservationSweep) => {
-            (handlers::observation_sweep(&env, &job.payload).await, false)
+            (handlers::observation_sweep(env, &job.payload).await, false)
         }
-        Ok(JobKind::MaterialHash) => (handlers::material_hash(&env, &job.payload).await, false),
-        Ok(JobKind::AssetDims) => (handlers::asset_dims(&env, &job.payload).await, false),
-        Ok(JobKind::DuplicateScan) => (handlers::duplicate_scan(&env, &job.payload).await, false),
-        Ok(JobKind::SeriesDerive) => (handlers::series_derive(&env, &job.payload).await, false),
-        Ok(JobKind::AssetFold) => (handlers::asset_fold(&env, &job.payload).await, false),
-        Ok(JobKind::PreviewGen) => (handlers::preview_gen(&env, &job.payload).await, false),
-        Ok(JobKind::ChapterScan) => (handlers::chapter_scan(&env, &job.payload).await, false),
+        Ok(JobKind::MaterialHash) => (handlers::material_hash(env, &job.payload).await, false),
+        Ok(JobKind::AssetDims) => (handlers::asset_dims(env, &job.payload).await, false),
+        Ok(JobKind::DuplicateScan) => (handlers::duplicate_scan(env, &job.payload).await, false),
+        Ok(JobKind::SeriesDerive) => (handlers::series_derive(env, &job.payload).await, false),
+        Ok(JobKind::AssetFold) => (handlers::asset_fold(env, &job.payload).await, false),
+        Ok(JobKind::PreviewGen) => (handlers::preview_gen(env, &job.payload).await, false),
+        Ok(JobKind::ChapterScan) => (handlers::chapter_scan(env, &job.payload).await, false),
         Ok(JobKind::DisclosureStamp) => match env.deps.disclosure.get() {
-            Some(_) => (handlers::disclosure_stamp(&env, &job.payload).await, false),
+            Some(_) => (handlers::disclosure_stamp(env, &job.payload).await, false),
             // Same shape as `DispatchRun` above: an unbound cell means
             // nothing was stamped, so it classifies as skipped rather
             // than as a run that did its work.
@@ -501,17 +491,17 @@ async fn handle_asterism_job(
             ),
         },
         Ok(JobKind::TrashPurge) => match env.deps.retention_service.get() {
-            Some(_) => (handlers::trash_purge(&env, &job.payload).await, false),
+            Some(_) => (handlers::trash_purge(env, &job.payload).await, false),
             // Same shape as `DispatchRun` above — an unbound cell means
             // no sweep ran, so it must classify the same way.
-            None => (handlers::trash_purge(&env, &job.payload).await, true),
+            None => (handlers::trash_purge(env, &job.payload).await, true),
         },
         // Ungated, unlike the visual jobs below: a perceptual
         // fingerprint is pixels and arithmetic, so a profile that binds
         // no model still has its copies recognised.
-        Ok(JobKind::PerceptualHash) => (handlers::perceptual_hash(&env, &job.payload).await, false),
+        Ok(JobKind::PerceptualHash) => (handlers::perceptual_hash(env, &job.payload).await, false),
         Ok(JobKind::NearDuplicateRebuild) => (
-            handlers::near_duplicate_rebuild(&env, &job.payload).await,
+            handlers::near_duplicate_rebuild(env, &job.payload).await,
             false,
         ),
         // The jobs below all need a configured encoder — for the
@@ -521,14 +511,14 @@ async fn handle_asterism_job(
         // is gated for the same reason: there is nothing to encode
         // with until a model is bound.
         Ok(JobKind::WordsFeature) => match env.deps.visual_encoder.get() {
-            Some(_) => (handlers::words_feature(&env, &job.payload).await, false),
+            Some(_) => (handlers::words_feature(env, &job.payload).await, false),
             None => (
                 Ok("words_feature skipped: no model configured".to_string()),
                 true,
             ),
         },
         Ok(JobKind::VisualFeature) => match env.deps.visual_encoder.get() {
-            Some(_) => (handlers::visual_feature(&env, &job.payload).await, false),
+            Some(_) => (handlers::visual_feature(env, &job.payload).await, false),
             None => (
                 Ok("visual_feature skipped: no model configured".to_string()),
                 true,
@@ -536,7 +526,7 @@ async fn handle_asterism_job(
         },
         Ok(JobKind::VisualEdgeRebuild) => match env.deps.visual_encoder.get() {
             Some(_) => (
-                handlers::visual_edge_rebuild(&env, &job.payload).await,
+                handlers::visual_edge_rebuild(env, &job.payload).await,
                 false,
             ),
             None => (
@@ -547,7 +537,7 @@ async fn handle_asterism_job(
         // Gated like the visual jobs: the trainer's corpus is the
         // vectors and rulings under the bound encoder's identity.
         Ok(JobKind::HeadTrain) => match env.deps.visual_encoder.get() {
-            Some(_) => (handlers::head_train(&env, &job.payload).await, false),
+            Some(_) => (handlers::head_train(env, &job.payload).await, false),
             None => (
                 Ok("head_train skipped: no model configured".to_string()),
                 true,
@@ -557,17 +547,14 @@ async fn handle_asterism_job(
         // bound encoder's identity, and with none bound there is
         // nothing to verify against.
         Ok(JobKind::HeadPull) => match env.deps.visual_encoder.get() {
-            Some(_) => (handlers::head_pull(&env, &job.payload).await, false),
+            Some(_) => (handlers::head_pull(env, &job.payload).await, false),
             None => (
                 Ok("head_pull skipped: no model configured".to_string()),
                 true,
             ),
         },
         Ok(JobKind::VisualTagSuggest) => match env.deps.visual_encoder.get() {
-            Some(_) => (
-                handlers::visual_tag_suggest(&env, &job.payload).await,
-                false,
-            ),
+            Some(_) => (handlers::visual_tag_suggest(env, &job.payload).await, false),
             None => (
                 Ok("visual_tag_suggest skipped: no model configured".to_string()),
                 true,
@@ -630,7 +617,7 @@ pub struct JobKindSnapshot {
     pub done: u64,
     /// Rows in `Pending` state (queued, not picked up yet).
     pub pending: u64,
-    /// Rows in `Running` state (actively worked on).
+    /// Rows a worker has claimed (`Queued` or `Running`).
     pub running: u64,
     /// Rows in `Failed` state.
     pub failed: u64,
@@ -645,7 +632,7 @@ pub struct JobsSnapshot {
     pub done: u64,
     /// Rows in `Pending` state (queued, not picked up yet).
     pub pending: u64,
-    /// Rows in `Running` state (actively worked on).
+    /// Rows a worker has claimed (`Queued` or `Running`).
     pub running: u64,
     /// Rows in `Failed` state (retry / dead-letter path).
     pub failed: u64,
@@ -670,7 +657,7 @@ pub struct JobsSnapshot {
 pub struct JobsDepth {
     /// Rows in `Pending` state (queued, not picked up yet).
     pub pending: u64,
-    /// Rows in `Running` state (actively worked on).
+    /// Rows a worker has claimed (`Queued` or `Running`).
     pub running: u64,
     /// Rows in `Done` state.
     pub done: u64,
@@ -680,7 +667,12 @@ pub struct JobsDepth {
 
 /// Reads [`JobsDepth`] off the apalis `Jobs` table.
 ///
-/// `Killed` / `Retry` rows count towards none of the four fields, the
+/// A claim writes `Queued`, and that is where a row stays until its run
+/// ends: `JobPoll` claims one job when a worker slot is free, so
+/// there is no claimed-but-waiting state worth a second write. Both
+/// `Queued` and `Running` therefore count as running.
+///
+/// `Killed` rows count towards none of the four fields, the
 /// same way [`jobs_snapshot`] leaves them out of its four counters. A
 /// drain check therefore asks `pending + running == 0`: those are the
 /// two states that still owe work.
@@ -695,7 +687,7 @@ pub async fn jobs_depth(pool: &SqlitePool) -> Result<JobsDepth, DomainError> {
         let n = count.max(0) as u64;
         match status.as_str() {
             "Pending" => depth.pending += n,
-            "Running" => depth.running += n,
+            "Queued" | "Running" => depth.running += n,
             "Done" => depth.done += n,
             "Failed" => depth.failed += n,
             _ => {}
@@ -711,8 +703,8 @@ pub async fn jobs_snapshot(pool: &SqlitePool) -> Result<JobsSnapshot, DomainErro
     let mut snap = JobsSnapshot::default();
 
     // Status roll-up. `Jobs.status` is a text column; the values
-    // apalis 0.7 writes are `Pending`, `Running`, `Done`, `Failed`,
-    // `Killed`, `Retry`. Everything else falls into `total` only.
+    // apalis writes are `Pending`, `Queued`, `Running`, `Done`,
+    // `Failed` and `Killed`. `Killed` falls into `total` only.
     let rows: Vec<(String, i64)> =
         sqlx::query_as::<_, (String, i64)>("SELECT status, COUNT(*) FROM Jobs GROUP BY status")
             .fetch_all(pool)
@@ -724,7 +716,7 @@ pub async fn jobs_snapshot(pool: &SqlitePool) -> Result<JobsSnapshot, DomainErro
         match status.as_str() {
             "Done" => snap.done += n,
             "Pending" => snap.pending += n,
-            "Running" => snap.running += n,
+            "Queued" | "Running" => snap.running += n,
             "Failed" => snap.failed += n,
             _ => {}
         }
@@ -746,8 +738,8 @@ pub async fn jobs_snapshot(pool: &SqlitePool) -> Result<JobsSnapshot, DomainErro
     // index-only by `idx_jobs_kind_status` (created in [`start`]).
     let kind_rows: Vec<(Option<String>, String, i64)> =
         sqlx::query_as::<_, (Option<String>, String, i64)>(
-            "SELECT json_extract(job, '$.kind'), status, COUNT(*) \
-             FROM Jobs GROUP BY json_extract(job, '$.kind'), status",
+            "SELECT json_extract(CAST(job AS TEXT), '$.kind'), status, COUNT(*) \
+             FROM Jobs GROUP BY json_extract(CAST(job AS TEXT), '$.kind'), status",
         )
         .fetch_all(pool)
         .await
@@ -760,7 +752,7 @@ pub async fn jobs_snapshot(pool: &SqlitePool) -> Result<JobsSnapshot, DomainErro
         match status.as_str() {
             "Done" => entry.done += n,
             "Pending" => entry.pending += n,
-            "Running" => entry.running += n,
+            "Queued" | "Running" => entry.running += n,
             "Failed" => entry.failed += n,
             _ => {}
         }
@@ -776,15 +768,10 @@ pub async fn jobs_snapshot(pool: &SqlitePool) -> Result<JobsSnapshot, DomainErro
 /// file: every claim, ack and enqueue here queues behind whatever
 /// catalogue transaction a handler or a request is holding, and behind
 /// the other process's writes too. This pool used to take sqlx's
-/// default of 5 s, and a Windows CI runner exceeded it — the claim
-/// `UPDATE Jobs … RETURNING *` waited 5.5 s and failed (#309, run
-/// 36533184789). A statement that waits is cheap; one that fails costs
-/// more here than elsewhere: a failed ack leaves a finished job
-/// `Running` under a worker whose heartbeat keeps it out of the orphan
-/// sweep, so it runs again only after the process restarts, and a
-/// failed claim ends the poll stream ([`RestartingPoll`] is what
-/// reopens it). Raising this makes a failure rarer; it does not make
-/// one survivable, which is why the restart exists regardless.
+/// default of 5 s, and a Windows CI runner exceeded it — a claim waited
+/// 5.5 s and failed (#309, run 36533184789). A statement that fails is
+/// run again (`JobPoll`, `run_job`), so this does not decide whether
+/// the queue survives a held lock. It decides how often one is reported.
 ///
 /// Giving the queue a file of its own would remove the contention
 /// rather than wait it out, but it moves `Jobs` out from under every
@@ -812,70 +799,74 @@ async fn connect_job_pool(
         sqlx::sqlite::SqliteConnectOptions::from_str(&format!("sqlite://{}", db_path.display()))
             .map_err(|e| DomainError::Infra(anyhow::anyhow!("job pool path invalid: {e}")))?
             .create_if_missing(true)
+            // What the catalogue's own connections run under. Set on the
+            // connection rather than by `SqliteStorage::setup`, which
+            // turns `synchronous` off for the file they share.
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
             .busy_timeout(busy_timeout);
     SqlitePool::connect_with(options)
         .await
         .map_err(|e| DomainError::Infra(anyhow::anyhow!("job pool open failed: {e}")))
 }
 
-/// Opens the job queue: runs `SqliteStorage::setup`, creates the
-/// snapshot-poll indexes, and wraps the storage in a [`SqliteJobQueue`].
+/// Opens the job queue: runs apalis' migrations, creates the
+/// snapshot-poll indexes, and wraps the pool in a [`SqliteJobQueue`].
 ///
-/// This is the enqueue-only half of [`start`] — no worker `Monitor` is
+/// The migrations are run directly rather than through
+/// `SqliteStorage::setup`, which first sets `synchronous = OFF` on the
+/// pool it is given. This pool's file is the catalogue, where a power
+/// cut under that setting can corrupt the database.
+///
+/// This is the enqueue-only half of [`start`] — no worker is
 /// spawned, so the returned queue can push jobs but nothing in this
 /// process consumes them. Used by read-only consumers (the standalone
 /// server) that share the apalis DB with a worker-running process (the
 /// Tauri UI) which drains the queue.
 pub async fn open_queue(pool: SqlitePool) -> Result<SqliteJobQueue, DomainError> {
-    SqliteStorage::setup(&pool)
+    apalis_sqlite::SqliteStorage::<()>::migrations()
+        // The migration table is per file, not per crate, so a version
+        // in it this list does not know is not evidence of a problem.
+        .set_ignore_missing(true)
+        .run(&pool)
         .await
         .map_err(|e| DomainError::Infra(anyhow::anyhow!("job storage setup failed: {e}")))?;
     // Snapshot-poll indexes on the apalis-owned `Jobs` table (see
     // [`jobs_snapshot`]): a plain status index for the roll-up and an
-    // expression index matching the exact `json_extract(job, '$.kind')`
-    // the kind×status GROUP BY uses. Without them the 3-second UI poll
+    // expression index matching the exact expression the kind×status
+    // GROUP BY uses. The cast is part of it: the column is a BLOB, and
+    // SQLite reads a BLOB handed to a JSON function as JSONB. Without them the 3-second UI poll
     // full-scanned the table — 1.15-1.27 s/poll at 368 k accumulated
     // Done rows [measured 2026-07-21, sqlx slow-statement WARN]. Created
     // here every boot (idempotent) rather than in the schema migration
-    // chain: `Jobs` only exists after `SqliteStorage::setup` above, and
+    // chain: `Jobs` only exists after the migrations above, and
     // an apalis upgrade that recreates the table would silently drop
-    // migration-made indexes.
-    // The third index serves apalis' own worker fetch poll
-    // (`status='Pending' OR status='Failed' … AND job_type=? AND
-    // run_at<? ORDER BY priority`): its stock JTIdx(job_type) has
-    // zero selectivity here (every row shares one job_type), so the
-    // poll degraded to a 1.3-2.9 s full scan at 368 k rows [measured
-    // 2026-07-21]. With the composite index SQLite picks a
-    // MULTI-INDEX OR plan (one seek per status branch) — ~0 ms.
+    // migration-made indexes. The claim query needs none from here;
+    // apalis' migrations bring `idx_jobs_pending` and
+    // `idx_jobs_failed`, one per branch of it.
     for ddl in [
         "CREATE INDEX IF NOT EXISTS idx_jobs_status ON Jobs(status)",
         "CREATE INDEX IF NOT EXISTS idx_jobs_kind_status \
-             ON Jobs(json_extract(job, '$.kind'), status)",
-        "CREATE INDEX IF NOT EXISTS idx_jobs_fetch \
-             ON Jobs(status, job_type, run_at, priority)",
+             ON Jobs(json_extract(CAST(job AS TEXT), '$.kind'), status)",
     ] {
         sqlx::query(ddl)
             .execute(&pool)
             .await
             .map_err(|e| DomainError::Infra(anyhow::anyhow!("jobs index setup failed: {e}")))?;
     }
-    let storage = SqliteStorage::<AsterismJob>::new(pool);
-    Ok(SqliteJobQueue { storage })
+    Ok(SqliteJobQueue { pool })
 }
 
-/// Spawns the worker `Monitor` for an already-opened queue on a tokio
-/// task. The monitor runs for the lifetime of the process; graceful
+/// Spawns the worker for an already-opened queue on a tokio task. It
+/// runs for the lifetime of the process; graceful
 /// shutdown is a future addition.
 ///
 /// Split out of [`start`] so consumers can choose enqueue-only
 /// ([`open_queue`] alone) versus enqueue + consume ([`open_queue`] +
 /// this).
 pub fn start_workers(queue: SqliteJobQueue, deps: JobDeps, concurrency: Option<usize>) {
-    let storage = queue.storage.clone();
-    let env = JobEnv {
-        deps,
-        queue: queue.clone(),
-    };
+    let pool = queue.pool.clone();
+    let env = JobEnv { deps, queue };
     // Parallelism: the caller resolves the requested worker count (the
     // `jobs.concurrency` setting, whose layer stack the settings
     // service owns). `None` means "you decide" — pick
@@ -890,174 +881,370 @@ pub fn start_workers(queue: SqliteJobQueue, deps: JobDeps, concurrency: Option<u
             .map(|n| n.get())
             .unwrap_or(4)
     });
-    let worker = WorkerBuilder::new("asterism-jobs")
+    // A name of its own per start. The worker's row is what an orphan
+    // sweep reads to tell a live claim from a dead one, and apalis
+    // refuses to register a name that was seen within the last
+    // heartbeat — which a fixed one would be on every quick restart.
+    let name = format!("asterism-jobs-{}", ulid::Ulid::generate());
+    let run = RunEnv {
+        env: Arc::new(env),
+        worker: Arc::from(name.as_str()),
+    };
+    let worker = WorkerBuilder::new(name.as_str())
+        .backend(JobPoll::new(pool))
         .concurrency(concurrency)
-        .data(Arc::new(env))
-        .backend(RestartingPoll::new(storage, POLL_RESTART_DELAY))
-        .build_fn(handle_asterism_job);
-    tokio::spawn(
-        Monitor::new()
-            .on_event(log_worker_event)
-            .register(worker)
-            .run(),
-    );
+        .data(run)
+        .on_event(log_worker_event)
+        .build(run_job);
+    tokio::spawn(async move {
+        let ended = worker.run().await;
+        // Nothing asks this worker to stop and its backend never ends,
+        // so this line means the queue is no longer being worked.
+        tracing::error!(
+            event = "diag.jobs.worker_stopped",
+            worker = %name,
+            error = ended.err().map(|e| e.to_string()).unwrap_or_default(),
+            "job worker stopped; queued jobs wait for the next start"
+        );
+    });
 }
 
-/// How long [`RestartingPoll`] waits before reopening a poll stream
-/// that ended. It paces the reopening, so a failure that recurs at once
-/// — a claim refused by the foreign key, a database that stays
-/// unreachable — cannot turn the restart into a loop that does nothing
-/// else. Waiting for a held lock is [`JOB_POOL_BUSY_TIMEOUT`]'s job.
-const POLL_RESTART_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long an idle worker waits before asking for a job again.
+const CLAIM_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// A backend whose poll stream is reopened whenever it ends.
+/// How long a claim or an ack that failed waits before it is run again.
+/// It paces a failure that recurs at once — a database that stays
+/// unreachable — so that retrying is not all the process does. Waiting
+/// for a held lock is [`JOB_POOL_BUSY_TIMEOUT`]'s job.
+const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How often the worker's row is marked as seen.
+const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a worker goes unseen before its claims are handed back to
+/// the queue. Two heartbeats, so one late beat is not a death.
+const ORPHANED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The worker's backend: claims jobs, and keeps claiming when a claim
+/// fails.
 ///
-/// apalis-sql 0.7.4's SQLite poll stream is a `try_stream!` whose
-/// queries all end in `?` (`stream_jobs`, `src/sqlite.rs:195-243`),
-/// so the first failed statement — a claim or a fetch that met a
-/// locked database past the busy timeout — is yielded as an error and
-/// ends the stream. apalis-core does not reopen it: `Runnable::poll`
-/// (`src/worker/mod.rs:370-395`) joins the finished poll loop with the
-/// backend's heartbeat, which loops forever (`src/sqlite.rs:504-548`),
-/// so the worker neither exits nor claims another job, and its
-/// `Workers` row stays fresh, so the orphan sweep never hands its work
-/// to anyone else. Before this wrapper, one locked-database poll
-/// stalled the queue until the process restarted (#309).
+/// `SqliteStorage` is itself a backend, and is not used as one. Its
+/// claims, acks and heartbeats share one poller, and a failure of any —
+/// one statement that met a locked database past the busy timeout — ends
+/// it for good: the worker returns an error and stops, the handlers
+/// still running are dropped where they stand, and acks not yet written
+/// are lost (apalis-core 1.4.0, `backend/persistence`). Restarting the
+/// worker from outside brings the queue back but not those runs, which
+/// the orphan sweep hands out a second time. The catalogue shares this
+/// file, so a locked database is a thing that happens rather than a
+/// fault (#309), and a `dispatch_run` cut off halfway and run again is
+/// not a price for it.
 ///
-/// This asks the wrapped storage for a new poller whenever the current
-/// stream ends and keeps only its stream. The heartbeat and the ack
-/// layer come from the first poller and live for the worker's lifetime,
-/// exactly as they did unwrapped; the later pollers' heartbeats are
-/// dropped without being polled, so none of their writes (the
-/// start-of-life orphan sweep included) ever run. The orphan semantics
-/// are therefore unchanged: one heartbeat, one worker id, one sweep.
+/// So the queries are apalis' and their failures are handled here. A
+/// failed claim changed nothing, being one `UPDATE … RETURNING`, and is
+/// run again after [`RETRY_DELAY`]. A failed heartbeat is logged and the
+/// next one is on its way. A failed ack is retried by [`run_job`]. None
+/// of the three reaches the worker, so this backend has no error to
+/// report and its stream does not end.
 ///
-/// Reopening alone is not enough, and the gap is why this wraps
-/// `SqliteStorage` rather than any backend. A claim writes `lock_by`,
-/// which is a foreign key onto `Workers(id)` (apalis-sql
-/// `migrations/sqlite/20220530084123_jobs_workers.sql:27`), and the
-/// worker's row is written only by the heartbeat — once at start and
-/// then every 30 s (`src/sqlite.rs:516-522`). A lock that fails the
-/// claim usually fails that first heartbeat too, and then every claim
-/// fails with `FOREIGN KEY constraint failed` until the next beat,
-/// ending each reopened stream in turn. So before reopening, this
-/// writes the row itself with `keep_alive_at`, the same upsert the
-/// heartbeat runs: it records only that this worker is alive, which it
-/// is. If that write fails as well, the reopened stream fails the same
-/// way and the next reopen tries again.
-///
-/// It is not a second worker. The streams run one after another —
-/// the next is opened only once the previous has ended — under the
-/// same worker id and the same claim query, so no two of them are ever
-/// claiming at once, and a claim is a single `UPDATE … WHERE status =
-/// 'Pending' AND lock_by IS NULL` that another claimant cannot share.
-/// A failed claim statement changed nothing, so no job is left
-/// `Running` under a stream that no longer exists. The one exception is
-/// a row the claim did take and apalis-sql then failed to decode: it
-/// stays `Running` under this worker's live id, where the orphan sweep
-/// does not look — as it did before this wrapper, when the same error
-/// also stopped every other job.
-///
-/// The alternatives were worse fits. Restarting the whole worker from
-/// the `Monitor` on an error event would start a second heartbeat and a
-/// second start-of-life orphan sweep beside handlers still running
-/// under the first, and apalis 0.7's `Monitor` has no restart hook to
-/// do it with. Retrying the failed statement inside the stream would
-/// mean re-implementing apalis-sql's private `stream_jobs` and
-/// `fetch_next` here, which then drift from the crate they copy.
-#[derive(Clone)]
-struct RestartingPoll {
-    inner: SqliteStorage<AsterismJob>,
-    delay: std::time::Duration,
+/// One job is claimed at a time, and only when the concurrency limit
+/// has a free slot, so a claimed row is a running one and nothing waits
+/// in memory for a crash to lose.
+struct JobPoll {
+    pool: SqlitePool,
+    config: apalis_sqlite::Config,
+    /// Opened on the first poll, which is the first time the worker's
+    /// own context is in reach.
+    claims: Option<futures::stream::BoxStream<'static, Task<AsterismJob>>>,
 }
 
-impl RestartingPoll {
-    fn new(inner: SqliteStorage<AsterismJob>, delay: std::time::Duration) -> Self {
-        Self { inner, delay }
+impl JobPoll {
+    fn new(pool: SqlitePool) -> Self {
+        Self {
+            pool,
+            config: apalis_sqlite::Config::default()
+                .queue(queue_name())
+                .batch_size(1)
+                .heartbeat_interval(HEARTBEAT_INTERVAL),
+            claims: None,
+        }
     }
 }
 
-/// The request type the SQLite storage yields to the worker.
-type JobRequest = Request<AsterismJob, apalis_sql::context::SqlContext>;
+impl Backend for JobPoll {
+    type Task = Task<AsterismJob>;
+    type Error = std::convert::Infallible;
 
-impl Backend<JobRequest> for RestartingPoll {
-    type Stream = futures::stream::BoxStream<'static, Result<Option<JobRequest>, Error>>;
-    type Layer = <SqliteStorage<AsterismJob> as Backend<JobRequest>>::Layer;
-    type Codec = <SqliteStorage<AsterismJob> as Backend<JobRequest>>::Codec;
+    fn poll_ready(
+        &mut self,
+        _cx: &mut Context<'_>,
+        _worker: &WorkerContext,
+    ) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
 
-    fn poll(self, worker: &Worker<Context>) -> Poller<Self::Stream, Self::Layer> {
-        use futures::StreamExt;
+    fn poll_next(
+        &mut self,
+        cx: &mut Context<'_>,
+        worker: &WorkerContext,
+    ) -> Poll<Option<Result<Self::Task, Self::Error>>> {
+        use futures::StreamExt as _;
 
-        let Self { inner, delay } = self;
-        let first = inner.clone().poll(worker);
-        let reopened = futures::stream::unfold(
-            (inner, worker.clone()),
-            move |(mut inner, worker)| async move {
-                tokio::time::sleep(delay).await;
-                // A worker being shut down wants its stream to end,
-                // not to be handed a new one.
-                if worker.is_shutting_down() {
-                    return None;
-                }
-                tracing::warn!(
-                    event = "diag.jobs.poll_restarted",
-                    worker = %worker.id(),
-                    "job poll stream ended; reopening it"
-                );
-                if let Err(error) = inner
-                    .keep_alive_at(&worker, chrono::Utc::now().timestamp())
-                    .await
-                {
+        let claims = self.claims.get_or_insert_with(|| {
+            let claimer = Claimer {
+                pool: self.pool.clone(),
+                config: self.config.clone(),
+                worker: worker.clone(),
+                heartbeat: None,
+            };
+            futures::stream::unfold(claimer, |mut claimer| async move {
+                let task = claimer.next().await;
+                Some((task, claimer))
+            })
+            .boxed()
+        });
+        claims.poll_next_unpin(cx).map(|task| task.map(Ok))
+    }
+
+    fn poll_close(
+        &mut self,
+        _cx: &mut Context<'_>,
+        _worker: &WorkerContext,
+    ) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl BackendConfig for JobPoll {
+    type Args = AsterismJob;
+    type Id = ulid::Ulid;
+    /// The task carries the job itself rather than bytes for a codec;
+    /// [`Claimer`] decodes.
+    type Kind = Ephemeral;
+    type Config = apalis_sqlite::Config;
+    /// None: the ack belongs to [`run_job`], which can retry it.
+    type Layer = Identity;
+
+    fn config(&self) -> &Self::Config {
+        &self.config
+    }
+
+    fn middleware(&mut self, _worker: &mut WorkerContext) -> Self::Layer {
+        Identity::new()
+    }
+}
+
+/// The state behind [`JobPoll`]'s stream.
+struct Claimer {
+    pool: SqlitePool,
+    config: apalis_sqlite::Config,
+    worker: WorkerContext,
+    /// `None` until the worker's row exists. A claim writes `lock_by`,
+    /// a foreign key onto that row, so there is no claiming before it.
+    /// A `JoinSet` because dropping it ends the heartbeat with the
+    /// stream.
+    heartbeat: Option<tokio::task::JoinSet<()>>,
+}
+
+impl Claimer {
+    /// The next job, however long that takes and whatever fails on the
+    /// way to it.
+    async fn next(&mut self) -> Task<AsterismJob> {
+        loop {
+            match self.claim().await {
+                Ok(Some(task)) => return task,
+                Ok(None) => tokio::time::sleep(CLAIM_INTERVAL).await,
+                Err(error) => {
                     tracing::warn!(
-                        event = "diag.jobs.worker_register_failed",
-                        worker = %worker.id(),
+                        event = "diag.jobs.claim_failed",
+                        worker = self.worker.name(),
                         error = %error,
-                        "could not record the job worker as alive before reopening its poll"
+                        cause = %error_causes(&error),
+                        "could not claim a job; trying again"
                     );
+                    tokio::time::sleep(RETRY_DELAY).await;
                 }
-                let next = inner.clone().poll(&worker).stream;
-                Some((next, (inner, worker)))
-            },
-        )
-        .flatten();
-        Poller::new_with_layer(
-            first.stream.chain(reopened).boxed(),
-            first.heartbeat,
-            first.layer,
-        )
+            }
+        }
+    }
+
+    async fn claim(&mut self) -> Result<Option<Task<AsterismJob>>, apalis_sqlite::Error> {
+        if self.heartbeat.is_none() {
+            queries::register_worker(&self.pool, &self.config, &self.worker, "asterism").await?;
+            let mut heartbeat = tokio::task::JoinSet::new();
+            heartbeat.spawn(keep_alive(
+                self.pool.clone(),
+                self.config.clone(),
+                self.worker.clone(),
+            ));
+            self.heartbeat = Some(heartbeat);
+        }
+        let claimed = queries::fetch_next(&self.pool, &self.config, &self.worker).await?;
+        let Some(task) = claimed.into_iter().next() else {
+            return Ok(None);
+        };
+        let (job, ctx) = task.take();
+        match serde_json::from_slice(&job) {
+            Ok(job) => Ok(Some(Task::new_with_ctx(job, ctx))),
+            Err(error) => {
+                // `Killed`, because `Failed` with attempts to spare is
+                // claimed again and would not decode then either.
+                if let Some(task_id) = ctx.task_id() {
+                    ack(
+                        &self.pool,
+                        self.worker.name(),
+                        TaskResult {
+                            task_id: task_id.clone(),
+                            attempt: ctx.attempt(),
+                            status: Status::Killed,
+                            result: Err(format!("not a job: {error}")),
+                        },
+                    )
+                    .await;
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+/// Marks the worker as alive every [`HEARTBEAT_INTERVAL`], and hands
+/// back the claims of workers that have not been for [`ORPHANED_AFTER`]
+/// — what a process that was killed leaves behind.
+///
+/// On a task of its own rather than beside the claims, because claiming
+/// pauses while every slot is taken and a worker that is busy is not
+/// dead.
+async fn keep_alive(pool: SqlitePool, config: apalis_sqlite::Config, worker: WorkerContext) {
+    let others = WorkerFilter::AllExcept(worker.name().to_owned());
+    loop {
+        let beat = async {
+            queries::keep_alive(&pool, &config, &worker).await?;
+            queries::reenqueue_orphaned(
+                &pool,
+                ORPHANED_AFTER.as_secs() as i64,
+                config.queue.as_ref(),
+                &others,
+            )
+            .await
+        };
+        match beat.await {
+            Ok(0) => {}
+            Ok(jobs) => tracing::info!(
+                event = "diag.jobs.orphans_requeued",
+                worker = worker.name(),
+                jobs,
+                "put back jobs an earlier worker had claimed and not finished"
+            ),
+            Err(error) => tracing::warn!(
+                event = "diag.jobs.heartbeat_failed",
+                worker = worker.name(),
+                error = %error,
+                "could not record the job worker as alive"
+            ),
+        }
+        tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+    }
+}
+
+/// What the worker hands [`run_job`] beside the job.
+#[derive(Clone)]
+struct RunEnv {
+    env: Arc<JobEnv>,
+    /// The name the claim was made under; an ack names it so that a run
+    /// whose claim was handed to someone else cannot settle the row.
+    worker: Arc<str>,
+}
+
+/// Worker entry point — runs the job and writes down that it ended.
+///
+/// A panicking handler is caught here and its row settled as `Killed`.
+/// Uncaught it would unwind through the worker, taking every other run
+/// in progress and all claiming with it, and the row would come back
+/// from the orphan sweep at the next start to do it again.
+async fn run_job(job: AsterismJob, task_id: TaskId, attempt: Attempt, run: Data<RunEnv>) {
+    use futures::FutureExt as _;
+
+    let attempt = attempt.current();
+    let ended = std::panic::AssertUnwindSafe(handle_asterism_job(job, &task_id, attempt, &run.env))
+        .catch_unwind()
+        .await;
+    let (status, result) = match ended {
+        Ok(()) => (Status::Done, Ok(serde_json::Value::Null)),
+        Err(panic) => {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|m| (*m).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_owned());
+            tracing::error!(
+                event = "diag.jobs.handler_panicked",
+                task_id = %task_id,
+                error = %message,
+                "a job handler panicked"
+            );
+            (Status::Killed, Err(format!("panicked: {message}")))
+        }
+    };
+    ack(
+        &run.env.queue.pool,
+        &run.worker,
+        TaskResult {
+            task_id,
+            attempt,
+            status,
+            result,
+        },
+    )
+    .await;
+}
+
+/// Writes a job's end to its row, trying until it is written.
+///
+/// The run keeps its worker slot meanwhile. That is the point: the work
+/// is done, and a row left claimed under a live worker would be neither
+/// run again nor ever finished.
+async fn ack(pool: &SqlitePool, worker: &str, result: queries::AckPayload) {
+    loop {
+        match queries::ack_tasks(pool, &[&result], worker).await {
+            Ok(0) => {
+                tracing::warn!(
+                    event = "diag.jobs.ack_refused",
+                    worker,
+                    task_id = %result.task_id,
+                    "a finished job was no longer this worker's to settle"
+                );
+                return;
+            }
+            Ok(_) => return,
+            Err(error) => {
+                tracing::warn!(
+                    event = "diag.jobs.ack_failed",
+                    worker,
+                    task_id = %result.task_id,
+                    error = %error,
+                    "could not record a finished job; trying again"
+                );
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+        }
     }
 }
 
 /// Says out loud what the worker otherwise tells nobody.
 ///
-/// apalis reports a failed poll, heartbeat, orphan sweep or ack as an
-/// [`Event::Error`] and nothing else, and with no handler registered
-/// that is the whole of it. A failed poll also ends the SQLite
-/// backend's poll stream; [`RestartingPoll`] reopens it, and logs
-/// `diag.jobs.poll_restarted` when it does, so a worker that met a
-/// locked database shows both lines and carries on claiming. The
-/// error's `cause` is logged beside it because apalis wraps a poll
-/// failure as "Encountered an error during streaming" and keeps the
-/// database's own message in the source chain.
-///
-/// `Start`, `Engage` and `Idle` are left out: `Idle` fires on every
-/// empty poll, ten times a second.
-fn log_worker_event(worker: Worker<Event>) {
-    match worker.inner() {
-        Event::Error(error) => tracing::warn!(
+/// A failed claim, heartbeat or ack is logged where it is handled and
+/// never reaches the worker, so an error here is one of the worker's
+/// own. The rest of its events are the ordinary course of things.
+fn log_worker_event(worker: &WorkerContext, event: &Event) {
+    if let Event::Error(error) = event {
+        tracing::warn!(
             event = "diag.jobs.worker_error",
-            worker = %worker.id(),
+            worker = worker.name(),
             error = %error,
-            cause = %error_causes(error.as_ref()),
+            cause = %error_causes(error.as_ref().as_ref()),
             "job worker reported an error"
-        ),
-        Event::Stop | Event::Exit => tracing::warn!(
-            event = "diag.jobs.worker_stopped",
-            worker = %worker.id(),
-            what = %worker,
-            "job worker stopped"
-        ),
-        Event::Start | Event::Engage(_) | Event::Idle | Event::Custom(_) => {}
+        );
     }
 }
 
@@ -1074,7 +1261,7 @@ fn error_causes(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// Starts the job engine: opens the queue ([`open_queue`]) and spawns a
-/// worker `Monitor` ([`start_workers`]).
+/// worker ([`start_workers`]).
 ///
 /// `concurrency` is the caller-resolved worker count; `None` defers to
 /// `available_parallelism`. The composition root reads it from the
@@ -1084,7 +1271,7 @@ fn error_causes(error: &(dyn std::error::Error + 'static)) -> String {
 /// second env read here.
 ///
 /// The returned [`SqliteJobQueue`] is what application services hold on
-/// to for enqueueing. The monitor runs for the lifetime of the process;
+/// to for enqueueing. The worker runs for the lifetime of the process;
 /// graceful shutdown is a future addition.
 pub async fn start(
     pool: SqlitePool,
@@ -1570,22 +1757,19 @@ mod tests {
     /// platform: a second connection takes the queue file's write lock
     /// (`BEGIN IMMEDIATE`) before the worker starts and holds it past
     /// the pool's busy timeout, so the worker's first claim fails with
-    /// `SQLITE_BUSY` and apalis-sql ends its poll stream. The file is on
+    /// `SQLITE_BUSY`. The file is on
     /// disk because an in-memory database has no second connection to
     /// lock it from, and the pool's busy timeout is 200 ms so the lock
     /// needs holding for a fraction of a second rather than half a
     /// minute.
     ///
-    /// The lock is held until the log says the stream is being reopened,
-    /// so the failure is witnessed, not assumed from a sleep: a stream is
-    /// reopened only after one has ended, and with the lock still held
-    /// nothing can have been claimed. Then the lock goes and every job
-    /// has to finish. The lock also fails the heartbeat's first write of
-    /// the worker's row, so the drain covers the other half of the fix
-    /// too: a claim's `lock_by` is a foreign key onto that row, and it
-    /// is the reopen that writes it before the next heartbeat would.
-    /// With the bare storage the queue stays where the Windows e2e runs
-    /// found it — every job `Pending`, none `Running`.
+    /// The lock is held until the log says a claim failed, so the
+    /// failure is witnessed, not assumed from a sleep. Then the lock
+    /// goes and every job has to finish. The statement that fails first
+    /// is the one registering the worker, which a claim's foreign key
+    /// depends on, so the drain covers that being retried too. On
+    /// `SqliteStorage` as the backend the worker would have ended with
+    /// every job still `Pending`.
     #[tokio::test]
     async fn the_worker_keeps_claiming_after_a_poll_meets_a_locked_database() {
         use tracing_subscriber::layer::SubscriberExt as _;
@@ -1622,22 +1806,17 @@ mod tests {
         );
 
         tokio::time::timeout(Duration::from_secs(20), async {
-            while !log.seen().iter().any(|e| e == "diag.jobs.poll_restarted") {
+            while !log.seen().iter().any(|e| e == "diag.jobs.claim_failed") {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "the poll stream was never reopened while the lock was held; seen: {:?}",
+                "no claim was reported as failed while the lock was held; seen: {:?}",
                 log.seen()
             )
         });
-        assert!(
-            log.seen().iter().any(|e| e == "diag.jobs.worker_error"),
-            "the failed claim is reported: {:?}",
-            log.seen()
-        );
         // WAL lets this read past the held write lock.
         let held = jobs_depth(&pool).await.unwrap();
         assert_eq!(
@@ -1665,6 +1844,193 @@ mod tests {
             jobs_depth(&pool).await.unwrap(),
             log.seen()
         );
+    }
+
+    /// Runs its hook on each emit, which every handled job does once, as
+    /// the last thing before its row is settled.
+    struct HookEmitter<F>(F);
+
+    #[async_trait]
+    impl<F: Fn() + Send + Sync> ProgressEmitter for HookEmitter<F> {
+        async fn emit(&self, _job_id: &str, _progress: Progress) -> Result<(), DomainError> {
+            (self.0)();
+            Ok(())
+        }
+    }
+
+    /// Waits for `done` to hold of the queue's depth.
+    async fn wait_for_depth(pool: &SqlitePool, done: impl Fn(&JobsDepth) -> bool) -> JobsDepth {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let depth = jobs_depth(pool).await.unwrap();
+                if done(&depth) {
+                    return depth;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the queue did not get there in 20s")
+    }
+
+    /// **A job that finished while the database was locked is settled
+    /// once, and not run again.**
+    ///
+    /// The lock is taken from inside the run, after its claim, so the
+    /// first statement it fails is the ack. It is let go once the log
+    /// says so.
+    #[tokio::test]
+    async fn a_finished_job_is_settled_after_the_database_unlocks() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let log = crate::test_log::EventNames::default();
+        let _subscriber =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(log.clone()));
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("jobs.db");
+        let pool = connect_job_pool(&db, Duration::from_millis(200))
+            .await
+            .unwrap();
+        let queue = open_queue(pool.clone()).await.unwrap();
+        queue
+            .enqueue(JobKind::DispatchRun, serde_json::json!({}))
+            .await
+            .unwrap();
+
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let locker = Arc::new(std::sync::Mutex::new(None));
+        let (isle, _driver) = crate::sqlite::open_and_migrate_in_memory().await.unwrap();
+        let mut deps = test_deps(&isle, Arc::new(std::sync::OnceLock::new())).await;
+        deps.emitter = Arc::new(HookEmitter({
+            let (runs, locker) = (runs.clone(), locker.clone());
+            move || {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let conn = rusqlite::Connection::open(&db).unwrap();
+                conn.busy_timeout(Duration::from_secs(5)).unwrap();
+                conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+                *locker.lock().unwrap() = Some(conn);
+            }
+        }));
+        start_workers(queue, deps, Some(1));
+
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !log.seen().iter().any(|e| e == "diag.jobs.ack_failed") {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the ack never failed; seen: {:?}", log.seen()));
+        let held = jobs_depth(&pool).await.unwrap();
+        assert_eq!((held.running, held.done), (1, 0), "{held:?}");
+
+        drop(locker.lock().unwrap().take());
+        wait_for_depth(&pool, |depth| depth.done == 1).await;
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A handler that panics settles its own row and takes nothing else
+    /// with it: the next job is claimed by the same worker and finishes.
+    #[tokio::test]
+    async fn a_panicking_job_is_settled_and_the_next_one_runs() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let queue = open_queue(pool.clone()).await.unwrap();
+        for _ in 0..2 {
+            queue
+                .enqueue(JobKind::DispatchRun, serde_json::json!({}))
+                .await
+                .unwrap();
+        }
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let (isle, _driver) = crate::sqlite::open_and_migrate_in_memory().await.unwrap();
+        let mut deps = test_deps(&isle, Arc::new(std::sync::OnceLock::new())).await;
+        deps.emitter = Arc::new(HookEmitter(move || {
+            if runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                panic!("the first run fails loudly");
+            }
+        }));
+        start_workers(queue, deps, Some(1));
+
+        let depth = wait_for_depth(&pool, |depth| depth.pending + depth.running == 0).await;
+        assert_eq!(depth.done, 1);
+        let killed: String =
+            sqlx::query_scalar("SELECT last_result FROM Jobs WHERE status = 'Killed'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(killed.contains("the first run fails loudly"), "{killed}");
+    }
+
+    /// What a killed process leaves behind — a claim under a worker that
+    /// is no longer seen — goes back to the queue and runs.
+    #[tokio::test]
+    async fn a_claim_left_by_a_dead_worker_runs_again() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let queue = open_queue(pool.clone()).await.unwrap();
+        queue
+            .enqueue(JobKind::DispatchRun, serde_json::json!({}))
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO Workers (id, worker_type, storage_name, last_seen) \
+             VALUES ('dead', ?, 'asterism', 0)",
+        )
+        .bind(queue_name())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE Jobs SET status = 'Queued', lock_by = 'dead', lock_at = 0")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(jobs_depth(&pool).await.unwrap().running, 1);
+
+        let (isle, _driver) = crate::sqlite::open_and_migrate_in_memory().await.unwrap();
+        start_workers(
+            queue,
+            test_deps(&isle, Arc::new(std::sync::OnceLock::new())).await,
+            Some(1),
+        );
+        wait_for_depth(&pool, |depth| depth.done == 1).await;
+        let attempts: i64 = sqlx::query_scalar("SELECT attempts FROM Jobs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(attempts, 2, "the claim that was lost is counted");
+    }
+
+    /// A queue apalis 0.7 wrote opens, reads and runs. Its schema is the
+    /// first two of the migrations `open_queue` runs, so stopping there
+    /// is the file an earlier release left.
+    #[tokio::test]
+    async fn a_queue_written_by_apalis_0_7_still_opens() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut earlier = apalis_sqlite::SqliteStorage::<()>::migrations();
+        earlier.migrations.to_mut().truncate(2);
+        earlier.run(&pool).await.unwrap();
+        let id = ulid::Ulid::generate().to_string();
+        sqlx::query("INSERT INTO Jobs (job, id, job_type) VALUES (?, ?, ?)")
+            .bind(r#"{"kind":"dispatch_run","payload":{"batch":true}}"#)
+            .bind(&id)
+            .bind(queue_name())
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let queue = open_queue(pool.clone()).await.unwrap();
+        assert!(queue.has_pending_batch(JobKind::DispatchRun).await.unwrap());
+        assert_eq!(
+            jobs_snapshot(&pool).await.unwrap().by_kind["dispatch_run"].pending,
+            1
+        );
+
+        let (isle, _driver) = crate::sqlite::open_and_migrate_in_memory().await.unwrap();
+        start_workers(
+            queue,
+            test_deps(&isle, Arc::new(std::sync::OnceLock::new())).await,
+            Some(1),
+        );
+        wait_for_depth(&pool, |depth| depth.done == 1).await;
     }
 
     /// The startup dedupe probe distinguishes a queued backfill walk
@@ -1819,9 +2185,9 @@ mod tests {
     #[test]
     fn a_run_that_unwinds_is_still_recorded() {
         // The runs most worth having are the ones that did not reach a
-        // verdict: apalis 0.7 has no panic-catching layer wired here, so
-        // without the `Drop` emit a panicking handler would leave no
-        // trace anywhere and its `Jobs` row would sit `Running` forever.
+        // verdict. `run_job` settles the row of a handler that panics,
+        // and knows neither its kind nor how long it ran; without the
+        // `Drop` emit nothing would say.
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         let outcome = recorded_outcome(|_record| panic!("handler exploded"));
@@ -2741,8 +3107,8 @@ mod tests {
         // sees. Delete the enqueue in `handlers::asset_fold` and this
         // is the test that fails.
         let recomposed: Vec<String> = sqlx::query_scalar(
-            "SELECT json_extract(job, '$.payload.asset_id') FROM Jobs \
-              WHERE json_extract(job, '$.kind') = 'index_rebuild'",
+            "SELECT json_extract(CAST(job AS TEXT), '$.payload.asset_id') FROM Jobs \
+              WHERE json_extract(CAST(job AS TEXT), '$.kind') = 'index_rebuild'",
         )
         .fetch_all(&pool)
         .await
@@ -3597,8 +3963,8 @@ mod tests {
         );
 
         let queued: Vec<String> = sqlx::query_scalar(
-            "SELECT json_extract(job, '$.payload') FROM Jobs \
-              WHERE json_extract(job, '$.kind') = 'series_derive'",
+            "SELECT json_extract(CAST(job AS TEXT), '$.payload') FROM Jobs \
+              WHERE json_extract(CAST(job AS TEXT), '$.kind') = 'series_derive'",
         )
         .fetch_all(&pool)
         .await
@@ -3621,7 +3987,7 @@ mod tests {
             "the chained page picks up where the first left off: {second}"
         );
         let queued_after: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM Jobs WHERE json_extract(job, '$.kind') = 'series_derive'",
+            "SELECT COUNT(*) FROM Jobs WHERE json_extract(CAST(job AS TEXT), '$.kind') = 'series_derive'",
         )
         .fetch_one(&pool)
         .await
@@ -3704,8 +4070,8 @@ mod tests {
         );
 
         let asked: Vec<String> = sqlx::query_scalar(
-            "SELECT json_extract(job, '$.payload.asset_id') FROM Jobs \
-              WHERE json_extract(job, '$.kind') = 'series_derive'",
+            "SELECT json_extract(CAST(job AS TEXT), '$.payload.asset_id') FROM Jobs \
+              WHERE json_extract(CAST(job AS TEXT), '$.kind') = 'series_derive'",
         )
         .fetch_all(&pool)
         .await
@@ -3921,7 +4287,7 @@ mod tests {
             .unwrap();
         assert!(message.contains("nothing left to read"), "{message}");
         let queued: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM Jobs WHERE json_extract(job, '$.kind') = 'chapter_scan'",
+            "SELECT COUNT(*) FROM Jobs WHERE json_extract(CAST(job AS TEXT), '$.kind') = 'chapter_scan'",
         )
         .fetch_one(&pool)
         .await

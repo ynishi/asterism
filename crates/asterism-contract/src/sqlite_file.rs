@@ -14,9 +14,12 @@ use std::path::Path;
 /// one and they differ.
 ///
 /// SQLite before 3.54.0 can return uninitialized page-cache memory as
-/// row data for such a pair (RUSTSEC-2026-0459, CVE-2026-119375), and
-/// the version this workspace links is older. SQLite never writes such
-/// a pair: the page size cannot change while a database is in WAL mode.
+/// row data for such a pair (RUSTSEC-2026-0459, CVE-2026-119375). The
+/// version this workspace links has the fix; the check stays because it
+/// says what is wrong with the file, and because the SDK is built into
+/// importers whose SQLite this workspace does not choose. SQLite never
+/// writes such a pair: the page size cannot change while a database is
+/// in WAL mode.
 ///
 /// `None` is "nothing to refuse" and never "this is a good database".
 /// A file that is missing, unreadable, too short or not in SQLite's

@@ -21,7 +21,7 @@
 //! the `material_hash` handler calls.
 //!
 //! Standing in: the job worker. `JobWorker::None` opens the queue
-//! without a `Monitor`, which is what makes the enqueue observable (a
+//! without a worker, which is what makes the enqueue observable (a
 //! recorded push rather than a race with something draining it) and
 //! leaves the test to do what the handler would have done next — write
 //! the digest, then ask what it means. Both steps are spelled out below
