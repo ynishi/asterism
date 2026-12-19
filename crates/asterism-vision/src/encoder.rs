@@ -15,8 +15,11 @@
 //! it, and a disagreement is a broken package rather than a silent
 //! reinterpretation of every stored vector.
 
+use std::sync::{Mutex, PoisonError};
+
 use anyhow::{Context, Result, bail};
 use image::imageops::FilterType;
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::TensorRef;
 use tokenizers::Tokenizer;
@@ -28,6 +31,22 @@ pub const PREPROCESS_SIDE: u32 = 256;
 /// Token window preprocessing revision 1 pads/truncates text to — the
 /// SigLIP text preprocessing default.
 pub const TEXT_TOKENS: usize = 64;
+
+/// The process's ONNX Runtime environment, made on first use.
+///
+/// Held in a static because `ort` allows one per process and refuses to
+/// make another even after the first is dropped. Without it the second
+/// package a process loads would fail. A failed attempt is not kept, so
+/// the next load tries again.
+fn environment() -> Result<Environment> {
+    static SHARED: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(environment) = &*shared {
+        return Ok(environment.clone());
+    }
+    let environment = ort::init().build().context("cannot start ONNX Runtime")?;
+    Ok(shared.insert(environment).clone())
+}
 
 /// A loaded model package, ready to encode.
 pub struct Encoder {
@@ -50,10 +69,11 @@ impl Encoder {
                 manifest.preprocess_ver
             );
         }
-        let image = Session::builder()?
+        let environment = environment()?;
+        let image = Session::builder(&environment)?
             .commit_from_file(package.image_model_path())
             .with_context(|| format!("cannot load image tower of {}", manifest.model_id))?;
-        let text = Session::builder()?
+        let text = Session::builder(&environment)?
             .commit_from_file(package.text_model_path())
             .with_context(|| format!("cannot load text tower of {}", manifest.model_id))?;
         let tokenizer = Tokenizer::from_file(package.tokenizer_path())
@@ -185,6 +205,14 @@ fn l2_normalize(mut v: Vec<f32>) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything a load made is gone between the two calls, which is
+    /// when `ort` would refuse to make a second environment.
+    #[test]
+    fn a_second_load_in_one_process_gets_an_environment() {
+        drop(Session::builder(&environment().unwrap()).unwrap());
+        Session::builder(&environment().unwrap()).unwrap();
+    }
 
     #[test]
     fn normalization_lands_on_the_unit_sphere() {
